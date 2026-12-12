@@ -1,5 +1,5 @@
 :root {
-  font-family: "Avenir Next", Avenir, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   color: #17213a;
   background: #f5f6fa;
   font-synthesis: none;
@@ -3750,4 +3750,291 @@ p {
   border-radius: 5px;
   background: #f1f5f9;
   font-size: 12px;
+}
+
+/* Senior UI Polish: legible typography scale, wider inspector, node search, and canvas hierarchy */
+.editor-topbar,
+.run-topbar {
+  min-height: 62px;
+  grid-template-columns: auto minmax(180px, 1fr) auto auto;
+  gap: 16px;
+  padding: 0 18px;
+}
+
+.editor-title input {
+  font-size: 15px;
+}
+
+.editor-title input.editor-description {
+  font-size: 12px;
+}
+
+.save-indicator {
+  font-size: 12px;
+}
+
+.editor-actions {
+  gap: 6px;
+}
+
+.editor-workspace {
+  grid-template-columns: 268px minmax(0, 1fr);
+}
+
+.editor-workspace.with-inspector {
+  grid-template-columns: 268px minmax(320px, 1fr) 376px;
+}
+
+.library-copy {
+  font-size: 12px;
+}
+
+.library-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 4px 10px;
+  padding: 7px 10px;
+  border: 1px solid #e2e6ee;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #8a94a7;
+}
+
+.library-search:focus-within {
+  border-color: #8d78e9;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgb(115 86 232 / 10%);
+}
+
+.library-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #303b56;
+  font-size: 12px;
+}
+
+.library-group h3 {
+  font-size: 10.5px;
+}
+
+.library-node {
+  padding: 8px;
+  border-radius: 9px;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.library-node-label {
+  font-size: 12.5px;
+}
+
+.library-node-label small {
+  font-size: 11px;
+}
+
+.library-tip {
+  font-size: 11px;
+}
+
+.canvas-toolbar {
+  padding: 0 16px;
+  gap: 10px;
+}
+
+.canvas-tool {
+  font-size: 12px;
+}
+
+.canvas-count {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.flow-node {
+  width: 236px;
+  padding: 12px 14px 10px;
+}
+
+.flow-node-type {
+  font-size: 10.5px;
+}
+
+.flow-node-name {
+  font-size: 13px;
+}
+
+.flow-node-summary {
+  font-size: 11.5px;
+}
+
+.flow-node-footer {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.handle-case_0 {
+  background: #10b981 !important;
+}
+
+.handle-case_1 {
+  background: #3b82f6 !important;
+}
+
+.handle-case_2 {
+  background: #8b5cf6 !important;
+}
+
+.handle-default {
+  background: #f59e0b !important;
+}
+
+.node-type-chip {
+  font-size: 11.5px;
+}
+
+.field {
+  font-size: 12px;
+}
+
+.field input,
+.field textarea,
+.field select {
+  font-size: 12.5px;
+}
+
+.field textarea.code-input {
+  font-size: 12px;
+}
+
+.field > small,
+.toggle-field {
+  font-size: 11.5px;
+}
+
+.schema-field-row code {
+  font-size: 11.5px;
+}
+
+.schema-field-row small,
+.io-json-box {
+  font-size: 11.5px;
+}
+
+.run-id {
+  font-size: 11.5px;
+}
+
+.run-meta {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-nav {
+  font-size: 13px;
+}
+
+.sidebar-nav > span {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-switcher strong,
+.sidebar-user strong {
+  font-size: 13px;
+}
+
+.workspace-switcher small,
+.sidebar-user small,
+.sidebar-help strong {
+  font-size: 11.5px;
+}
+
+.sidebar-help small {
+  font-size: 11px;
+}
+
+.workflow-search input,
+.api-indicator,
+.breadcrumb {
+  font-size: 12px;
+}
+
+.welcome-strip .welcome-copy p {
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.welcome-create {
+  min-height: 40px;
+  padding: 0 15px;
+  font-size: 13px;
+}
+
+.workflow-card-main h3 {
+  font-size: 14.5px;
+}
+
+.workflow-card-main p {
+  font-size: 12.5px;
+}
+
+.workflow-card-meta,
+.workflow-card-delete {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-footer {
+  font-size: 11px;
+}
+
+.cred-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.cred-row-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cred-row-meta strong {
+  font-size: 13px;
+  color: #1e293b;
+}
+
+.cred-type-badge {
+  display: inline-block;
+  width: fit-content;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+@media (max-width: 1120px) {
+  .editor-workspace.with-inspector {
+    grid-template-columns: 230px minmax(250px, 1fr) 330px;
+  }
+}
+
+@media (max-width: 820px) {
+  .editor-workspace,
+  .editor-workspace.with-inspector {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

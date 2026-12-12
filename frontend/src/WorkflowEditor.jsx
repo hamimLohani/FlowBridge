@@ -25,6 +25,7 @@ import {
   GitMerge,
   Globe2,
   Hourglass,
+  LayoutGrid,
   ListTree,
   LoaderCircle,
   Mail,
@@ -35,6 +36,7 @@ import {
   Radio,
   Reply,
   Save,
+  Search,
   Trash2,
   Workflow,
   X,
@@ -797,6 +799,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
   const [historyDialog, setHistoryDialog] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyItems, setHistoryItems] = useState([]);
+  const [nodeSearch, setNodeSearch] = useState("");
   const [testingStep, setTestingStep] = useState(false);
   const [canvasRunning, setCanvasRunning] = useState(false);
   const [canvasRun, setCanvasRun] = useState({
@@ -899,6 +902,10 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
         return {
           ...edge,
           label: `${count} ${count === 1 ? "item" : "items"}`,
+          labelStyle: { fill: "#047857", fontSize: 11, fontWeight: 700 },
+          labelBgStyle: { fill: "#ecfdf5", stroke: "#a7f3d0", strokeWidth: 1 },
+          labelBgPadding: [6, 3],
+          labelBgBorderRadius: 6,
           style: { stroke: "#10b981", strokeWidth: 2 },
           animated: true,
         };
@@ -916,13 +923,17 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     }),
     [edges, canvasRun],
   );
-  const groups = useMemo(() => {
+  const filteredGroups = useMemo(() => {
+    const q = nodeSearch.trim().toLowerCase();
     const order = ["trigger", "logic", "action", "integration"];
     return order.map((category) => ({
       category,
-      entries: catalog.filter((entry) => entry.category === category),
+      entries: catalog.filter((entry) => (
+        entry.category === category
+        && (!q || entry.label.toLowerCase().includes(q) || entry.description.toLowerCase().includes(q) || entry.type.toLowerCase().includes(q))
+      )),
     })).filter((group) => group.entries.length);
-  }, [catalog]);
+  }, [catalog, nodeSearch]);
 
   const markNodeChanges = useCallback((changes) => {
     const changeList = changes.toArray();
@@ -1344,6 +1355,47 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     }
   }
 
+  function tidyLayout() {
+    if (nodes.length === 0) return;
+    const incoming = new Map(nodes.map((n) => [n.id, 0]));
+    const adj = new Map(nodes.map((n) => [n.id, []]));
+    for (const edge of edges) {
+      if (adj.has(edge.source) && incoming.has(edge.target)) {
+        adj.get(edge.source).push(edge.target);
+        incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+      }
+    }
+    const layer = new Map(nodes.map((n) => [n.id, 0]));
+    const queue = nodes.filter((n) => (incoming.get(n.id) ?? 0) === 0).map((n) => n.id);
+    const seen = new Set();
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      const curLayer = layer.get(cur) ?? 0;
+      for (const nxt of adj.get(cur) ?? []) {
+        layer.set(nxt, Math.max(layer.get(nxt) ?? 0, curLayer + 1));
+        incoming.set(nxt, (incoming.get(nxt) ?? 1) - 1);
+        if ((incoming.get(nxt) ?? 0) <= 0) queue.push(nxt);
+      }
+    }
+    const byLayer = new Map();
+    for (const node of nodes) {
+      const col = layer.get(node.id) ?? 0;
+      if (!byLayer.has(col)) byLayer.set(col, []);
+      byLayer.get(col).push(node.id);
+    }
+    const coords = new Map();
+    for (const [col, ids] of byLayer.entries()) {
+      ids.forEach((id, row) => {
+        coords.set(id, { x: 80 + col * 300, y: 80 + row * 165 });
+      });
+    }
+    setNodes((current) => current.map((n) => ({ ...n, position: coords.get(n.id) ?? n.position })));
+    setDirty(true);
+    setNotice({ kind: "success", text: "Canvas layout tidied" });
+  }
+
   function exportWorkflowJson() {
     const definition = toDefinition(name, description, nodes, edges);
     const blob = new Blob([JSON.stringify(definition, null, 2)], { type: "application/json" });
@@ -1355,6 +1407,19 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     URL.revokeObjectURL(url);
     setNotice({ kind: "success", text: "Exported workflow JSON" });
   }
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (!saving && invalidFields.length === 0) {
+          saveWorkflow();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   if (loading) {
     return <div className="center-state"><LoaderCircle className="spin" size={22} /> Loading workflow…</div>;
@@ -1381,21 +1446,21 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
         </div>
         <div className="editor-actions">
           {record?.id && (
-            <button className="button secondary save-button" onClick={openHistory}><Clock3 size={16} /><span>History</span></button>
+            <button className="button secondary compact" onClick={openHistory} title="Execution history"><Clock3 size={15} /><span>History</span></button>
           )}
-          <button className="button secondary save-button" onClick={exportWorkflowJson}><Download size={16} /><span>Export</span></button>
-          <button className="button secondary save-button" onClick={() => setMcpDialog(true)}><PlugZap size={16} /><span>MCP servers</span></button>
-          <button className="button secondary save-button" onClick={saveWorkflow} disabled={saving || invalidFields.length > 0}>
-            {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}
+          <button className="button secondary compact" onClick={exportWorkflowJson} title="Export workflow JSON"><Download size={15} /><span>Export</span></button>
+          <button className="button secondary compact" onClick={() => setMcpDialog(true)} title="Manage MCP servers"><PlugZap size={15} /><span>MCP</span></button>
+          <button className="button secondary compact" onClick={saveWorkflow} disabled={saving || invalidFields.length > 0} title="Save workflow (Ctrl/Cmd + S)">
+            {saving ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
             <span>{saving ? "Saving" : "Save"}</span>
           </button>
-          <button className="button secondary save-button" onClick={runOnCanvas} disabled={canvasRunning || running || saving || invalidFields.length > 0}>
-            {canvasRunning ? <LoaderCircle className="spin" size={16} /> : <Play size={15} />}
-            <span>{canvasRunning ? "Running…" : "Test canvas"}</span>
+          <button className="button secondary compact" onClick={runOnCanvas} disabled={canvasRunning || running || saving || invalidFields.length > 0}>
+            {canvasRunning ? <LoaderCircle className="spin" size={15} /> : <Play size={14} />}
+            <span>{canvasRunning ? "Running…" : "Test"}</span>
           </button>
-          <button className="button primary run-button" onClick={runWorkflow} disabled={running || saving || invalidFields.length > 0}>
-            {running ? <LoaderCircle className="spin" size={16} /> : <Play size={15} fill="currentColor" />}
-            <span>{running ? "Queueing…" : "Run workflow"}</span>
+          <button className="button primary compact run-button" onClick={runWorkflow} disabled={running || saving || invalidFields.length > 0}>
+            {running ? <LoaderCircle className="spin" size={15} /> : <Play size={14} fill="currentColor" />}
+            <span>{running ? "Queueing…" : "Run"}</span>
           </button>
         </div>
       </header>
@@ -1406,8 +1471,19 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
             <div><span className="panel-kicker">BUILD</span><h2>Node library</h2></div>
             <button className="icon-button mobile-library-close" aria-label="Close node library" onClick={() => setLibraryOpen(false)}><X size={16} /></button>
           </div>
-          <p className="library-copy">Add a step to your workflow, then connect it on the canvas.</p>
-          {groups.map((group) => (
+          <label className="library-search">
+            <Search size={14} />
+            <input
+              type="search"
+              placeholder="Search nodes…"
+              value={nodeSearch}
+              onChange={(event) => setNodeSearch(event.target.value)}
+            />
+          </label>
+          {filteredGroups.length === 0 && (
+            <p className="library-copy">No nodes match “{nodeSearch}”.</p>
+          )}
+          {filteredGroups.map((group) => (
             <section className="library-group" key={group.category}>
               <h3>{group.category}</h3>
               {group.entries.map((spec) => {
@@ -1461,6 +1537,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
                 );
               })()}
               <span className="canvas-count">{nodes.length} nodes <span>·</span> {edges.length} connections</span>
+              <button type="button" className="button secondary compact" onClick={tidyLayout} title="Auto-arrange nodes left to right"><LayoutGrid size={14} /><span>Tidy</span></button>
               <button className="button secondary compact add-node-mobile" onClick={() => setLibraryOpen(true)}><Plus size={15} /> Add node</button>
             </div>
           </div>
@@ -1535,7 +1612,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
               <button className="icon-button" aria-label="Close node picker" onClick={() => setLibraryOpen(false)}><X size={16} /></button>
             </div>
             <p className="library-copy">Choose a node to add it to the canvas.</p>
-            {groups.map((group) => (
+            {filteredGroups.map((group) => (
               <section className="library-group" key={group.category}>
                 <h3>{group.category}</h3>
                 {group.entries.map((spec) => {

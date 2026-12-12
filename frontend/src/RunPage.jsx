@@ -94,6 +94,12 @@ function NodeRunCard({ run, attempts }) {
               <div><strong>{attempt.error.code}</strong><p>{attempt.error.message}</p></div>
             </div>
           )}
+          {attempt.input && attempt.input.items?.length > 0 && (
+            <div className="node-output" style={{ marginBottom: 8 }}>
+              <div className="output-label"><span>INPUT</span><span>{attempt.input.items.length} items</span></div>
+              <pre>{JSON.stringify(attempt.input.items.map((i) => i.data), null, 2)}</pre>
+            </div>
+          )}
           {attempt.output && Object.keys(attempt.output).length > 0 && (
             <div className="node-output">
               <div className="output-label"><span>OUTPUT</span><span>{Object.keys(attempt.output).join(", ")}</span></div>

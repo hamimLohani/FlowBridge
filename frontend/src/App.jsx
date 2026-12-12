@@ -3,11 +3,12 @@ import {
   ArrowUpRight,
   ChevronRight,
   CircleHelp,
-  Clock3,
+  KeyRound,
   LogOut,
   Plus,
   Search,
   Sparkles,
+  Trash2,
   Upload,
   Workflow as WorkflowIcon,
   X,
@@ -108,7 +109,33 @@ function HomePage({ user, onCreate, onOpen, onLogout, refreshKey }) {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templates, setTemplates] = useState([]);
   const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [credentialsOpen, setCredentialsOpen] = useState(false);
+  const [credentials, setCredentials] = useState([]);
+  const [credentialsLoading, setCredentialsLoading] = useState(false);
   const importRef = useRef(null);
+
+  async function openCredentials() {
+    setCredentialsOpen(true);
+    setCredentialsLoading(true);
+    try {
+      const response = await apiRequest("/credentials");
+      setCredentials(response.items ?? []);
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    } finally {
+      setCredentialsLoading(false);
+    }
+  }
+
+  async function removeCredential(cred) {
+    if (!window.confirm(`Delete credential "${cred.name}"?`)) return;
+    try {
+      await apiRequest(`/credentials/${cred.id}`, { method: "DELETE" });
+      setCredentials((current) => current.filter((item) => item.id !== cred.id));
+    } catch (deleteError) {
+      setError(getErrorMessage(deleteError));
+    }
+  }
 
   async function openTemplates() {
     setTemplatesOpen(true);
@@ -185,7 +212,8 @@ function HomePage({ user, onCreate, onOpen, onLogout, refreshKey }) {
         </div>
         <div className="sidebar-section-label">WORKSPACE</div>
         <button className="sidebar-nav active"><WorkflowIcon size={17} /> Workflows <span>{workflows.length}</span></button>
-        <button className="sidebar-nav disabled" title="Execution history is available per workflow"><Clock3 size={17} /> Activity</button>
+        <button type="button" className="sidebar-nav" onClick={openTemplates}><Sparkles size={17} /> Templates</button>
+        <button type="button" className="sidebar-nav" onClick={openCredentials}><KeyRound size={17} /> Credentials</button>
         <div className="sidebar-bottom">
           <button type="button" className="sidebar-help" onClick={() => setGuideOpen(true)}><CircleHelp size={17} /><span><strong>Need a hand?</strong><small>Read the quick-start guide</small></span><ArrowUpRight size={14} /></button>
           <button className="sidebar-user" onClick={onLogout}>
@@ -303,6 +331,35 @@ function HomePage({ user, onCreate, onOpen, onLogout, refreshKey }) {
                     </span>
                     <span className="history-id">Use</span>
                   </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {credentialsOpen && (
+        <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCredentialsOpen(false); }}>
+          <div className="dialog-card mcp-dialog" role="dialog" aria-modal="true" aria-label="Saved credentials">
+            <div className="dialog-heading">
+              <div><span className="panel-kicker">VAULT</span><h2>Saved credentials</h2></div>
+              <button type="button" className="icon-button" onClick={() => setCredentialsOpen(false)} aria-label="Close"><X size={17} /></button>
+            </div>
+            {credentialsLoading ? (
+              <p className="muted-copy">Loading credentials…</p>
+            ) : credentials.length === 0 ? (
+              <p className="muted-copy">No credentials saved yet. Add SMTP, HTTP, Postgres, or LLM credentials from any workflow node inspector.</p>
+            ) : (
+              <div className="history-list">
+                {credentials.map((cred) => (
+                  <div className="cred-row" key={cred.id}>
+                    <div className="cred-row-meta">
+                      <strong>{cred.name}</strong>
+                      <span className="cred-type-badge">{cred.type.replaceAll("_", " ")}</span>
+                    </div>
+                    <button type="button" className="danger-quiet" onClick={() => removeCredential(cred)}>
+                      <Trash2 size={14} /> Remove
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
