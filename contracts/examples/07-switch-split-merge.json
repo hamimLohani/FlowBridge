@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "name": "Batch split, route, wait, and merge",
+  "description": "Splits an order list into items, routes by tier via Switch, pauses briefly, and merges results.",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "manual_trigger",
+      "name": "Batch trigger",
+      "params": {
+        "sample_data": {
+          "batch_id": "B-1",
+          "orders": [
+            {"id": "O1", "tier": "vip"},
+            {"id": "O2", "tier": "standard"},
+            {"id": "O3", "tier": "bulk"}
+          ]
+        }
+      },
+      "position": {"x": 0, "y": 180}
+    },
+    {
+      "id": "split",
+      "type": "split_out",
+      "name": "Split orders",
+      "params": {"field": "orders", "include_parent": true},
+      "position": {"x": 240, "y": 180}
+    },
+    {
+      "id": "route",
+      "type": "switch",
+      "name": "Route by tier",
+      "params": {
+        "rules": [
+          {"left": "{{ item.tier }}", "operator": "equals", "right": "vip"},
+          {"left": "{{ item.tier }}", "operator": "equals", "right": "standard"}
+        ]
+      },
+      "position": {"x": 480, "y": 180}
+    },
+    {
+      "id": "pause",
+      "type": "wait",
+      "name": "Brief pause",
+      "params": {"seconds": 0.1},
+      "position": {"x": 740, "y": 80}
+    },
+    {
+      "id": "vip_tag",
+      "type": "data_processing",
+      "name": "Tag VIP",
+      "params": {"operation": "set", "fields": {"priority": "high"}},
+      "position": {"x": 980, "y": 80}
+    },
+    {
+      "id": "std_tag",
+      "type": "data_processing",
+      "name": "Tag Standard",
+      "params": {"operation": "set", "fields": {"priority": "normal"}},
+      "position": {"x": 740, "y": 220}
+    },
+    {
+      "id": "other_tag",
+      "type": "data_processing",
+      "name": "Tag Fallback",
+      "params": {"operation": "set", "fields": {"priority": "low"}},
+      "position": {"x": 740, "y": 340}
+    },
+    {
+      "id": "join",
+      "type": "merge",
+      "name": "Merge all",
+      "params": {"mode": "append"},
+      "position": {"x": 1220, "y": 200}
+    }
+  ],
+  "edges": [
+    {"id": "e1", "source": "start", "target": "split"},
+    {"id": "e2", "source": "split", "target": "route"},
+    {"id": "e3", "source": "route", "source_handle": "case_0", "target": "pause"},
+    {"id": "e4", "source": "pause", "target": "vip_tag"},
+    {"id": "e5", "source": "route", "source_handle": "case_1", "target": "std_tag"},
+    {"id": "e6", "source": "route", "source_handle": "default", "target": "other_tag"},
+    {"id": "e7", "source": "vip_tag", "target": "join"},
+    {"id": "e8", "source": "std_tag", "target": "join"},
+    {"id": "e9", "source": "other_tag", "target": "join"}
+  ]
+}

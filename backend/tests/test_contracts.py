@@ -51,7 +51,7 @@ def test_examples_match_json_schema(path):
 
 
 def test_example_count():
-    assert len(EXAMPLES) == 4
+    assert len(EXAMPLES) == 7
 
 
 def test_every_node_type_has_a_spec_and_an_example_or_catalog_entry():
@@ -206,3 +206,42 @@ def test_registry():
     finally:
         base_mod._REGISTRY.clear()
         base_mod._REGISTRY.update(saved)
+
+
+def test_schedule_cron_and_timezone_validation():
+    from datetime import datetime, timezone
+    from app.contracts import cron_matches, due_slot
+
+    bad_cron = {
+        "schema_version": 1,
+        "name": "bad cron",
+        "nodes": [{"id": "s", "type": "schedule", "name": "S", "params": {"cron": "bad cron", "timezone": "UTC"}}],
+        "edges": [],
+    }
+    assert "INVALID_CRON" in codes(bad_cron)
+
+    bad_tz = {
+        "schema_version": 1,
+        "name": "bad tz",
+        "nodes": [{"id": "s", "type": "schedule", "name": "S", "params": {"cron": "0 9 * * *", "timezone": "Mars/Olympus"}}],
+        "edges": [],
+    }
+    assert "INVALID_TIMEZONE" in codes(bad_tz)
+
+    assert cron_matches("15 9 * * 1-5", datetime(2026, 12, 14, 9, 15))  # Monday
+    assert not cron_matches("15 9 * * 1-5", datetime(2026, 12, 13, 9, 15))  # Sunday
+    slot = due_slot("0 15 * * *", "Asia/Dhaka", datetime(2026, 12, 12, 9, 0, 42, tzinfo=timezone.utc))
+    assert slot == datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+
+
+def test_webhook_response_node_mode_requires_respond_node():
+    missing_reply = {
+        "schema_version": 1,
+        "name": "missing reply",
+        "nodes": [
+            {"id": "h", "type": "webhook", "name": "H", "params": {"response_mode": "response_node"}},
+            {"id": "a", "type": "data_processing", "name": "A", "params": {"fields": {"ok": True}}},
+        ],
+        "edges": [{"id": "e1", "source": "h", "target": "a"}],
+    }
+    assert "MISSING_RESPONSE_NODE" in codes(missing_reply)

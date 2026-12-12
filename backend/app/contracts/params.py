@@ -21,11 +21,46 @@ class ManualTriggerParams(_Params):
 
 class WebhookParams(_Params):
     http_method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "POST"
+    response_mode: Literal["on_received", "last_node", "response_node"] = Field(
+        default="on_received",
+        description="on_received returns 202 immediately; last_node or response_node waits and returns an HTTP response.",
+    )
+    timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=120,
+        description="Max seconds to wait for a synchronous webhook response.",
+    )
+
+
+class ScheduleParams(_Params):
+    cron: str = Field(
+        default="*/5 * * * *",
+        description="5-field cron expression (minute hour day month weekday).",
+    )
+    timezone: str = Field(
+        default="UTC",
+        description="IANA timezone name, e.g. UTC or Asia/Dhaka.",
+    )
+    sample_data: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Optional static payload merged into each scheduled trigger run.",
+    )
+
+
+class RespondToWebhookParams(_Params):
+    status_code: int = Field(default=200, ge=100, le=599, description="HTTP status code to return.")
+    headers: dict[str, str] = Field(default_factory=dict, description="HTTP response headers.")
+    body: Any = Field(
+        default="{{ item }}",
+        description="Response body (JSON or text). Supports {{ expressions }}.",
+    )
 
 
 class HttpRequestParams(_Params):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
     url: str = Field(description="Full URL. Supports {{ expressions }}.")
+    credential_id: str | None = Field(default=None, description="Optional saved HTTP auth credential.")
     headers: dict[str, str] = Field(default_factory=dict)
     query: dict[str, Any] = Field(default_factory=dict)
     body: Any = None
@@ -48,6 +83,38 @@ class ConditionParams(_Params):
     left: Any = Field(description="Usually an expression, e.g. {{ item.amount }}.")
     operator: ConditionOperator = "equals"
     right: Any = None
+
+
+class SwitchRule(_Params):
+    left: Any = Field(description="Value or expression to test, e.g. {{ item.status }}.")
+    operator: ConditionOperator = "equals"
+    right: Any = None
+
+
+class SwitchParams(_Params):
+    rules: list[SwitchRule] = Field(
+        default_factory=list,
+        max_length=3,
+        description="Up to 3 ordered rules routed to case_0, case_1, case_2; unmatched items route to default.",
+    )
+
+
+class MergeParams(_Params):
+    mode: Literal["append", "combine_by_key", "dedupe"] = "append"
+    key: str = Field(
+        default="",
+        description="Field name used by combine_by_key or dedupe (empty dedupes by full item JSON).",
+    )
+
+
+class SplitOutParams(_Params):
+    field: str = Field(default="items", description="Dot-path to the array field to split into items.")
+    include_parent: bool = Field(default=False, description="Merge parent item fields into each emitted item.")
+    target_key: str = Field(default="value", description="Key used when array elements are primitives.")
+
+
+class WaitParams(_Params):
+    seconds: float = Field(default=1.0, ge=0, le=300, description="Seconds to pause before forwarding items.")
 
 
 class SendEmailParams(_Params):

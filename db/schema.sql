@@ -22,7 +22,7 @@ CREATE TABLE credentials (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name            text        NOT NULL,
-    type            text        NOT NULL CHECK (type IN ('smtp', 'http_header', 'mcp_auth', 'generic')),
+    type            text        NOT NULL CHECK (type IN ('smtp', 'http_header', 'http_bearer', 'http_api_key', 'http_basic', 'mcp_auth', 'generic')),
     data_encrypted  bytea       NOT NULL,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
@@ -53,12 +53,14 @@ CREATE TABLE workflows (
     definition      jsonb       NOT NULL,                  -- the Workflow contract (nodes + edges)
     schema_version  integer     NOT NULL DEFAULT 1,
     version         integer     NOT NULL DEFAULT 1,        -- bumped on every save (optimistic locking)
-    is_active       boolean     NOT NULL DEFAULT true,     -- inactive workflows ignore webhooks
+    is_active       boolean     NOT NULL DEFAULT true,     -- inactive workflows ignore webhooks and schedules
     webhook_token   text        NOT NULL UNIQUE,           -- random 32+ bytes, used in /hooks/{token}
+    last_scheduled_at timestamptz,                         -- last UTC minute slot claimed by the scheduler
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_workflows_user ON workflows (user_id, updated_at DESC);
+CREATE INDEX idx_workflows_active_schedule ON workflows (is_active) WHERE is_active = true;
 
 -- ------------------------------------------------------------- executions
 CREATE TABLE executions (
@@ -67,10 +69,12 @@ CREATE TABLE executions (
     user_id             uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     status              text        NOT NULL DEFAULT 'queued'
                         CHECK (status IN ('queued', 'running', 'success', 'failed', 'cancelled')),
-    trigger_type        text        NOT NULL CHECK (trigger_type IN ('manual', 'webhook')),
+    trigger_type        text        NOT NULL CHECK (trigger_type IN ('manual', 'webhook', 'schedule')),
     trigger_payload     jsonb       NOT NULL DEFAULT '{}'::jsonb,
     definition_snapshot jsonb       NOT NULL,              -- edits after queueing never change a run
     idempotency_key     text,
+    celery_task_id      text,
+    webhook_response    jsonb,
     error               jsonb,                             -- NodeError-shaped, set when status = failed
     created_at          timestamptz NOT NULL DEFAULT now(),
     started_at          timestamptz,

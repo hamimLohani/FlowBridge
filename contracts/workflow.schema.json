@@ -93,11 +93,17 @@
       "enum": [
         "manual_trigger",
         "webhook",
+        "schedule",
         "http_request",
         "data_processing",
         "condition",
+        "switch",
+        "merge",
+        "split_out",
+        "wait",
         "send_email",
-        "mcp_tool"
+        "mcp_tool",
+        "respond_to_webhook"
       ],
       "title": "NodeType",
       "type": "string"

@@ -13,7 +13,13 @@ from .params import (
     HttpRequestParams,
     ManualTriggerParams,
     McpToolParams,
+    MergeParams,
+    RespondToWebhookParams,
+    ScheduleParams,
     SendEmailParams,
+    SplitOutParams,
+    SwitchParams,
+    WaitParams,
     WebhookParams,
 )
 
@@ -39,11 +45,17 @@ NODE_TYPE_SPECS: dict[NodeType, NodeTypeSpec] = {
     for s in (
         NodeTypeSpec(NodeType.MANUAL_TRIGGER, "Manual Trigger", "Start the workflow with a button.", "trigger", ("main",), ManualTriggerParams),
         NodeTypeSpec(NodeType.WEBHOOK, "Webhook", "Start the workflow from an HTTP request.", "trigger", ("main",), WebhookParams),
+        NodeTypeSpec(NodeType.SCHEDULE, "Schedule Trigger", "Start the workflow on a cron schedule.", "trigger", ("main",), ScheduleParams),
         NodeTypeSpec(NodeType.HTTP_REQUEST, "HTTP Request", "Call any HTTP API.", "action", ("main",), HttpRequestParams),
         NodeTypeSpec(NodeType.DATA_PROCESSING, "Data Processing", "Set, pick, rename or parse fields.", "logic", ("main",), DataProcessingParams),
         NodeTypeSpec(NodeType.CONDITION, "Condition", "Route items to the true or false branch.", "logic", ("true", "false"), ConditionParams),
+        NodeTypeSpec(NodeType.SWITCH, "Switch", "Route items across up to 3 rules or default.", "logic", ("case_0", "case_1", "case_2", "default"), SwitchParams),
+        NodeTypeSpec(NodeType.MERGE, "Merge", "Combine items from incoming branches.", "logic", ("main",), MergeParams),
+        NodeTypeSpec(NodeType.SPLIT_OUT, "Split Out", "Expand an array field into individual items.", "logic", ("main",), SplitOutParams),
+        NodeTypeSpec(NodeType.WAIT, "Wait", "Pause execution before forwarding items.", "logic", ("main",), WaitParams),
         NodeTypeSpec(NodeType.SEND_EMAIL, "Send Email", "Send an email over SMTP.", "action", ("main",), SendEmailParams),
         NodeTypeSpec(NodeType.MCP_TOOL, "MCP Tool", "Call a tool on a connected MCP server.", "integration", ("main",), McpToolParams),
+        NodeTypeSpec(NodeType.RESPOND_TO_WEBHOOK, "Respond to Webhook", "Send a custom HTTP response back to the caller.", "action", ("main",), RespondToWebhookParams),
     )
 }
 

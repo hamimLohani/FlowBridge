@@ -7,7 +7,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .models import Workflow
+from .cron import parse_cron, validate_timezone
+from .models import NodeType, Workflow
 from .specs import NODE_TYPE_SPECS
 
 
@@ -75,6 +76,26 @@ def validate_workflow(wf: Workflow) -> list[ValidationIssue]:
     for n in nodes.values():
         if not NODE_TYPE_SPECS[n.type].is_trigger and incoming[n.id] == 0:
             issues.append(ValidationIssue("ORPHAN_NODE", f"'{n.name}' has no incoming connection", node_id=n.id))
+        if n.type == NodeType.SCHEDULE:
+            cron_expr = n.params.get("cron", "*/5 * * * *")
+            tz_name = n.params.get("timezone", "UTC")
+            try:
+                parse_cron(cron_expr)
+            except ValueError as exc:
+                issues.append(ValidationIssue("INVALID_CRON", str(exc), node_id=n.id))
+            try:
+                validate_timezone(tz_name)
+            except ValueError as exc:
+                issues.append(ValidationIssue("INVALID_TIMEZONE", str(exc), node_id=n.id))
+        if n.type == NodeType.WEBHOOK and n.params.get("response_mode") == "response_node":
+            if not any(other.type == NodeType.RESPOND_TO_WEBHOOK for other in nodes.values()):
+                issues.append(
+                    ValidationIssue(
+                        "MISSING_RESPONSE_NODE",
+                        "webhook response_mode 'response_node' requires a Respond to Webhook node",
+                        node_id=n.id,
+                    )
+                )
 
     if _has_cycle(adj):
         issues.append(ValidationIssue("CYCLE", "the workflow contains a cycle; loops are not supported in v1"))

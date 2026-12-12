@@ -290,9 +290,11 @@ export default function App() {
   if (route.page === "run") {
     return (
       <RunPage
+        key={route.executionId}
         executionId={route.executionId}
         onBack={() => navigate(route.workflowId ? `/editor/${route.workflowId}` : "/")}
         onOpenWorkflow={(workflowId) => workflowId && navigate(`/editor/${workflowId}`)}
+        onOpenRun={(nextExecutionId, workflowId) => navigate(`/runs/${nextExecutionId}/${workflowId ?? route.workflowId}`)}
       />
     );
   }

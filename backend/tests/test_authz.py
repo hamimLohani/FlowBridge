@@ -32,6 +32,8 @@ VALID_WORKFLOW = {
         ("POST", f"/api/workflows/{TARGET_ID}/webhook-token/rotate", None),
         ("GET", f"/api/workflows/{TARGET_ID}/executions", None),
         ("GET", f"/api/executions/{TARGET_ID}", None),
+        ("POST", f"/api/executions/{TARGET_ID}/cancel", None),
+        ("POST", f"/api/executions/{TARGET_ID}/replay", None),
         ("DELETE", f"/api/credentials/{TARGET_ID}", None),
         ("DELETE", f"/api/mcp-servers/{TARGET_ID}", None),
         ("POST", f"/api/mcp-servers/{TARGET_ID}/refresh", None),

@@ -28,9 +28,10 @@ Errors always look like `{ "error": { "code": "...", "message": "...", "issues":
 | GET | `/workflows/{id}/executions` | Run list | |
 | GET | `/executions/{id}` | Run detail | Execution plus its `node_runs`. Poll every 2 s. |
 | POST | `/executions/{id}/cancel` | Cancel | Only while `queued` or `running`. |
-| POST | `/hooks/{token}` (any method) | Webhook trigger | No auth, token is the secret. `202 { execution_id }`. 1 MB body limit (`413`). Optional `Idempotency-Key`. |
+| POST | `/executions/{id}/replay` | Replay | Re-queues a run using the execution's frozen snapshot and trigger payload (`202`). |
+| POST | `/hooks/{token}` (any method) | Webhook trigger | No auth, token is the secret. `202 { execution_id }` for `on_received`, or waits and returns workflow response for `last_node` / `response_node`. 1 MB body limit (`413`). Optional `Idempotency-Key`. |
 | POST | `/workflows/{id}/webhook-token/rotate` | New token | Old URL stops working. |
-| GET / POST / DELETE | `/credentials` | Manage credentials | Responses never include secret fields. |
+| GET / POST / DELETE | `/credentials` | Manage credentials | Types: `smtp`, `mcp_auth`, `http_bearer`, `http_api_key`, `http_basic`, `http_header`. Responses never include secret fields. |
 | GET / POST / DELETE | `/mcp-servers` | Manage MCP servers | POST connects and caches the tool list. Supports `streamable_http` and `sse`; optional `credential_id` references an `mcp_auth` credential. |
 | POST | `/mcp-servers/{id}/refresh` | Re-fetch tools | |
 | GET | `/mcp-servers/{id}/tools` | Cached tools | `[{name, description, input_schema}]` |

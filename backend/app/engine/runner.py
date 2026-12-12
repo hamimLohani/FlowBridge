@@ -7,6 +7,7 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping
 
 from pydantic import ValidationError
@@ -37,7 +38,7 @@ from app.nodes.base import (
     get_node_class,
 )
 
-_PER_ITEM_NODE_TYPES = {NodeType.CONDITION, NodeType.DATA_PROCESSING}
+_PER_ITEM_NODE_TYPES = {NodeType.CONDITION, NodeType.SWITCH, NodeType.DATA_PROCESSING}
 DEFAULT_MAX_OUTPUT_BYTES = 262_144  # 256 KiB
 _logger = logging.getLogger("flowbridge.engine")
 
@@ -51,6 +52,7 @@ class WorkflowRunResult:
     node_results: dict[str, NodeResult] = field(default_factory=dict)
     attempts: dict[str, int] = field(default_factory=dict)
     attempt_results: dict[str, list[NodeResult]] = field(default_factory=dict)
+    webhook_response: dict[str, Any] | None = None
 
 
 class _UnavailableCredentials:
@@ -89,6 +91,7 @@ class WorkflowEngine:
         workflow_id: str = "local",
         user_id: str = "local",
         credentials: CredentialStore | None = None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> WorkflowRunResult:
         parsed = _parse_input(workflow)
         trigger_node = next(
@@ -98,9 +101,17 @@ class WorkflowEngine:
         run_id = execution_id or str(uuid.uuid4())
         credential_store = credentials if credentials is not None else _UnavailableCredentials()
         node_by_id = {node.id: node for node in parsed.nodes}
+        order = topological_order(parsed)
         result = WorkflowRunResult(status=ExecutionStatus.SUCCESS)
 
-        for node_id in topological_order(parsed):
+        for node_id in order:
+            if should_cancel is not None and should_cancel():
+                result.status = ExecutionStatus.CANCELLED
+                for remaining_id in order:
+                    if remaining_id not in result.node_statuses:
+                        result.node_statuses[remaining_id] = NodeRunStatus.SKIPPED
+                break
+
             node = node_by_id[node_id]
             incoming = _input_for_node(node, parsed.edges, result.outputs, payload)
             result.node_inputs[node_id] = incoming
@@ -118,6 +129,7 @@ class WorkflowEngine:
                     workflow_id,
                     user_id,
                     credential_store,
+                    should_cancel=should_cancel,
                 )
             except NodeFailure as failure:
                 node_result, attempts = failure.to_result(), 1
@@ -138,11 +150,18 @@ class WorkflowEngine:
 
             result.node_statuses[node_id] = NodeRunStatus.FAILED
             if node.on_error == "stop":
-                result.status = ExecutionStatus.FAILED
-                for remaining_id in topological_order(parsed):
+                result.status = (
+                    ExecutionStatus.CANCELLED
+                    if should_cancel is not None and should_cancel()
+                    else ExecutionStatus.FAILED
+                )
+                for remaining_id in order:
                     if remaining_id not in result.node_statuses:
                         result.node_statuses[remaining_id] = NodeRunStatus.SKIPPED
                 break
+
+        if result.status == ExecutionStatus.SUCCESS and trigger_node.type == NodeType.WEBHOOK:
+            result.webhook_response = _extract_webhook_response(trigger_node, order, node_by_id, result)
 
         return result
 
@@ -156,6 +175,8 @@ class WorkflowEngine:
         workflow_id: str,
         user_id: str,
         credentials: CredentialStore,
+        *,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> tuple[NodeResult, int, list[NodeResult]]:
         try:
             node_class = get_node_class(node.type)
@@ -174,6 +195,7 @@ class WorkflowEngine:
                 workflow_id,
                 user_id,
                 credentials,
+                should_cancel=should_cancel,
             )
 
         scope = _expression_scope(incoming, trigger, node_outputs, execution_id)
@@ -198,6 +220,7 @@ class WorkflowEngine:
         return await self._execute_with_retries(
             instance, node, incoming, params, trigger, node_outputs,
             execution_id, workflow_id, user_id, credentials,
+            should_cancel=should_cancel,
         )
 
     async def _execute_per_item(
@@ -211,6 +234,8 @@ class WorkflowEngine:
         workflow_id: str,
         user_id: str,
         credentials: CredentialStore,
+        *,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> tuple[NodeResult, int, list[NodeResult]]:
         histories: list[list[NodeResult]] = []
         for item in incoming.items:
@@ -243,6 +268,7 @@ class WorkflowEngine:
             node_result, _, item_history = await self._execute_with_retries(
                 instance, node, single_input, params, trigger, node_outputs,
                 execution_id, workflow_id, user_id, credentials,
+                should_cancel=should_cancel,
             )
             histories.append(item_history)
             if node_result.status == "failed":
@@ -264,6 +290,8 @@ class WorkflowEngine:
         workflow_id: str,
         user_id: str,
         credentials: CredentialStore,
+        *,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> tuple[NodeResult, int, list[NodeResult]]:
         spec = NODE_TYPE_SPECS[node.type]
         history: list[NodeResult] = []
@@ -313,6 +341,8 @@ class WorkflowEngine:
             error = node_result.error
             if error is None or not error.retryable or attempt == node.retry.max_attempts:
                 return node_result, attempt, history
+            if should_cancel is not None and should_cancel():
+                return node_result, attempt, history
             delay = node.retry.backoff_seconds * node.retry.backoff_multiplier ** (attempt - 1)
             if delay:
                 await self._sleep(delay)
@@ -360,19 +390,68 @@ def _make_trigger_payload(
     trigger_node: Node,
     payload: TriggerPayload | dict[str, Any] | None,
 ) -> TriggerPayload:
-    trigger_type = (
-        TriggerType.MANUAL
-        if trigger_node.type == NodeType.MANUAL_TRIGGER
-        else TriggerType.WEBHOOK
-    )
+    if trigger_node.type == NodeType.MANUAL_TRIGGER:
+        trigger_type = TriggerType.MANUAL
+    elif trigger_node.type == NodeType.SCHEDULE:
+        trigger_type = TriggerType.SCHEDULE
+    else:
+        trigger_type = TriggerType.WEBHOOK
+
     if payload is None:
-        raw_data = trigger_node.params.get("sample_data", {}) if trigger_type == TriggerType.MANUAL else {}
-        data = raw_data if isinstance(raw_data, dict) else {}
+        if trigger_type == TriggerType.MANUAL:
+            raw_data = trigger_node.params.get("sample_data", {})
+            data = raw_data if isinstance(raw_data, dict) else {}
+        elif trigger_type == TriggerType.SCHEDULE:
+            sample = trigger_node.params.get("sample_data", {})
+            extra = sample if isinstance(sample, dict) else {}
+            data = {
+                **extra,
+                "scheduled_at": datetime.now(timezone.utc).isoformat(),
+                "cron": trigger_node.params.get("cron", "*/5 * * * *"),
+                "timezone": trigger_node.params.get("timezone", "UTC"),
+            }
+        else:
+            data = {}
         return TriggerPayload(type=trigger_type, data=data)
     parsed = payload if isinstance(payload, TriggerPayload) else TriggerPayload.model_validate(payload)
     if parsed.type != trigger_type:
         raise ValueError(f"{trigger_node.type.value} requires a {trigger_type.value} trigger payload")
     return parsed
+
+
+def _extract_webhook_response(
+    trigger_node: Node,
+    order: list[str],
+    node_by_id: Mapping[str, Node],
+    result: WorkflowRunResult,
+) -> dict[str, Any] | None:
+    mode = trigger_node.params.get("response_mode", "on_received")
+    if mode == "response_node":
+        for node_id in order:
+            if (
+                node_by_id[node_id].type == NodeType.RESPOND_TO_WEBHOOK
+                and result.node_statuses.get(node_id) == NodeRunStatus.SUCCESS
+            ):
+                envelope = result.outputs.get(node_id, {}).get("main")
+                if envelope is not None and isinstance(envelope.meta.get("webhook_response"), dict):
+                    return envelope.meta["webhook_response"]
+        return None
+    if mode == "last_node":
+        for node_id in reversed(order):
+            if result.node_statuses.get(node_id) != NodeRunStatus.SUCCESS:
+                continue
+            outputs = result.outputs.get(node_id)
+            if not outputs:
+                continue
+            envelope = outputs.get("main") or next(iter(outputs.values()))
+            if not envelope.items:
+                body: Any = {}
+            elif len(envelope.items) == 1:
+                body = envelope.items[0].data
+            else:
+                body = [item.data for item in envelope.items]
+            return {"status_code": 200, "headers": {}, "body": body}
+    return None
 
 
 def _input_for_node(

@@ -66,6 +66,20 @@ services:
       retries: 5
       start_period: 20s
 
+  beat:
+    build:
+      context: ./backend
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=info"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-flowbridge}:${POSTGRES_PASSWORD:-flowbridge}@postgres:5432/${POSTGRES_DB:-flowbridge}
+      REDIS_URL: redis://redis:6379/0
+      FLOWBRIDGE_SECRET_KEY: ${FLOWBRIDGE_SECRET_KEY:-local-dev-only-change-this-secret}
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   redis:
     image: redis:7-alpine
     healthcheck:

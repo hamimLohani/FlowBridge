@@ -19,16 +19,23 @@ ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 class NodeType(str, Enum):
     MANUAL_TRIGGER = "manual_trigger"
     WEBHOOK = "webhook"
+    SCHEDULE = "schedule"
     HTTP_REQUEST = "http_request"
     DATA_PROCESSING = "data_processing"
     CONDITION = "condition"
+    SWITCH = "switch"
+    MERGE = "merge"
+    SPLIT_OUT = "split_out"
+    WAIT = "wait"
     SEND_EMAIL = "send_email"
     MCP_TOOL = "mcp_tool"
+    RESPOND_TO_WEBHOOK = "respond_to_webhook"
 
 
 class TriggerType(str, Enum):
     MANUAL = "manual"
     WEBHOOK = "webhook"
+    SCHEDULE = "schedule"
 
 
 class ExecutionStatus(str, Enum):

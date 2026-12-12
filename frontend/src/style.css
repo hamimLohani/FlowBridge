@@ -1728,6 +1728,12 @@ p {
   font-size: 9px;
 }
 
+.run-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .run-meta {
   display: flex;
   flex-direction: column;
@@ -3177,7 +3183,13 @@ p {
     font-size: 24px;
   }
 
-  .run-meta {
+  .run-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.run-meta {
     align-items: flex-start;
   }
 

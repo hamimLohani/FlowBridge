@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "name": "Scheduled health digest",
+  "description": "Runs every morning at 09:00 UTC and posts a status summary.",
+  "nodes": [
+    {
+      "id": "sched",
+      "type": "schedule",
+      "name": "Daily 09:00 UTC",
+      "params": {
+        "cron": "0 9 * * *",
+        "timezone": "UTC",
+        "sample_data": {"service": "flowbridge"}
+      },
+      "position": {"x": 0, "y": 120}
+    },
+    {
+      "id": "ping",
+      "type": "http_request",
+      "name": "Check status",
+      "params": {
+        "method": "GET",
+        "url": "https://example.com/health"
+      },
+      "position": {"x": 280, "y": 120}
+    }
+  ],
+  "edges": [
+    {"id": "e1", "source": "sched", "target": "ping"}
+  ]
+}

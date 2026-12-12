@@ -35,7 +35,7 @@ Graph rules (enforced by `validate_workflow`, on every save and again before eve
 
 | Code | Rule |
 |---|---|
-| `TRIGGER_COUNT` | Exactly one trigger node (`manual_trigger` or `webhook`). |
+| `TRIGGER_COUNT` | Exactly one trigger node (`manual_trigger`, `webhook`, or `schedule`). |
 | `TRIGGER_HAS_INPUT` | A trigger has no incoming edges. |
 | `ORPHAN_NODE` | Every non-trigger node has at least one incoming edge. |
 | `CYCLE`, `SELF_LOOP` | The graph is a DAG. Loops are out of scope for v1. |
@@ -43,6 +43,8 @@ Graph rules (enforced by `validate_workflow`, on every save and again before eve
 | `BAD_SOURCE_HANDLE` | `source_handle` must be an output of the source node type. |
 | `DUPLICATE_*` | Node ids, edge ids and (source, handle, target) links are unique. |
 | `UNREACHABLE` | Every node is reachable from the trigger. |
+| `INVALID_CRON`, `INVALID_TIMEZONE` | Schedule trigger `cron` must be a valid 5-field expression and `timezone` a valid IANA zone. |
+| `MISSING_RESPONSE_NODE` | Webhook `response_mode = "response_node"` requires a `respond_to_webhook` node. |
 | `SCHEMA_ERROR` | Unknown fields, wrong types or `schema_version != 1`. |
 
 Limits: 100 nodes, 300 edges, `timeout_seconds` 1 to 3600, `max_attempts` 1 to 10.
@@ -101,12 +103,18 @@ Codes: `VALIDATION_ERROR`, `EXPRESSION_ERROR`, `HTTP_ERROR`, `EMAIL_ERROR`, `MCP
 | Type | Category | Outputs | Params (see `contracts/node-types.json` for full JSON Schema) | Output `data` |
 |---|---|---|---|---|
 | `manual_trigger` | trigger | main | `sample_data` | trigger payload |
-| `webhook` | trigger | main | `http_method` | `{method, headers, query, body}` |
-| `http_request` | action | main | `method, url, headers, query, body, fail_on_error_status` | `{status, headers, body}` |
+| `webhook` | trigger | main | `http_method, response_mode, timeout_seconds` | `{method, headers, query, body}` |
+| `schedule` | trigger | main | `cron, timezone, sample_data` | `{scheduled_at, cron, timezone, ...sample_data}` |
+| `http_request` | action | main | `method, url, credential_id, headers, query, body, fail_on_error_status` | `{status, headers, body}` |
 | `data_processing` | logic | main | `operation (set/pick/rename/parse_json), fields, keys, source_key` | transformed item |
 | `condition` | logic | true, false | `left, operator, right` | input item, unchanged |
+| `switch` | logic | case_0, case_1, case_2, default | `rules` | matching input items |
+| `merge` | logic | main | `mode (append/combine_by_key/dedupe), key` | combined items |
+| `split_out` | logic | main | `field, include_parent, target_key` | expanded element items |
+| `wait` | logic | main | `seconds` | input items, unchanged |
 | `send_email` | action | main | `credential_id, to, subject, body, from_address` | `{sent, to, subject, message_id}` |
 | `mcp_tool` | integration | main | `server_id, tool_name, arguments` | `{content, structured, is_error}` |
+| `respond_to_webhook` | action | main | `status_code, headers, body` | input items, unchanged |
 
 `mcp_tool` is one node type for every tool. The frontend builds the arguments form from the tool's `input_schema`
 stored in `mcp_servers.tools_cache`.

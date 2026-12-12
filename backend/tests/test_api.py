@@ -5,7 +5,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from app.database import MCPServerRecord, User, WorkflowRecord, get_db
+from app.database import ExecutionRecord, MCPServerRecord, User, WorkflowRecord, get_db
 from app.main import WEBHOOK_MAX_BODY_BYTES, app, get_current_user
 
 
@@ -40,6 +40,8 @@ def test_workflow_routes_require_a_signed_in_user():
         ("GET", "/api/workflows/00000000-0000-0000-0000-000000000001/executions", None),
         ("POST", "/api/workflows/00000000-0000-0000-0000-000000000001/webhook-token/rotate", None),
         ("GET", "/api/executions/00000000-0000-0000-0000-000000000001", None),
+        ("POST", "/api/executions/00000000-0000-0000-0000-000000000001/cancel", None),
+        ("POST", "/api/executions/00000000-0000-0000-0000-000000000001/replay", None),
         ("GET", "/api/credentials", None),
         ("POST", "/api/credentials", {"name": "SMTP", "type": "smtp", "data": {"password": "secret"}}),
         ("DELETE", "/api/credentials/00000000-0000-0000-0000-000000000001", None),
@@ -94,7 +96,15 @@ def test_node_catalog_route_lists_the_registered_node_types():
 
     assert response.status_code == 200
     assert {item["type"] for item in response.json()} >= {
-        "manual_trigger", "webhook", "http_request", "data_processing", "condition", "send_email", "mcp_tool"
+        "manual_trigger",
+        "webhook",
+        "schedule",
+        "http_request",
+        "data_processing",
+        "condition",
+        "send_email",
+        "mcp_tool",
+        "respond_to_webhook",
     }
 
 
@@ -529,3 +539,146 @@ def test_save_workflow_accepts_owned_references_and_expressions():
 
     assert response.status_code == 201
     assert expr_response.status_code == 201
+
+
+def test_cancel_execution_updates_status_revokes_task_and_rejects_terminal(monkeypatch):
+    user = User(id=uuid4(), github_id=1, login="alice")
+    now = datetime.now(timezone.utc)
+    execution = ExecutionRecord(
+        id=uuid4(),
+        workflow_id=uuid4(),
+        user_id=user.id,
+        status="running",
+        trigger_type="manual",
+        trigger_payload={"type": "manual", "data": {}},
+        definition_snapshot={"schema_version": 1, "name": "Demo", "nodes": [{"id": "t", "type": "manual_trigger", "name": "T"}], "edges": []},
+        celery_task_id="celery-task-123",
+        created_at=now,
+    )
+    revoked = []
+
+    class FakeDatabase:
+        def __init__(self):
+            self.calls = 0
+
+        def scalar(self, _query):
+            self.calls += 1
+            if self.calls == 2:
+                execution.status = "cancelled"
+                execution.finished_at = now
+            return execution
+
+        def commit(self):
+            pass
+
+        def refresh(self, _record):
+            pass
+
+    monkeypatch.setattr("app.main.celery_app.control.revoke", lambda task_id, terminate=False: revoked.append((task_id, terminate)))
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db] = lambda: (yield FakeDatabase())
+    try:
+        res = TestClient(app).post(f"/api/executions/{execution.id}/cancel")
+        again = TestClient(app).post(f"/api/executions/{execution.id}/cancel")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_db, None)
+
+    assert res.status_code == 200
+    assert res.json()["status"] == "cancelled"
+    assert revoked == [("celery-task-123", True)]
+    assert again.status_code == 409
+
+
+def test_replay_execution_queues_new_execution_with_snapshot_and_payload(monkeypatch):
+    user = User(id=uuid4(), github_id=1, login="alice")
+    now = datetime.now(timezone.utc)
+    original = ExecutionRecord(
+        id=uuid4(),
+        workflow_id=uuid4(),
+        user_id=user.id,
+        status="failed",
+        trigger_type="webhook",
+        trigger_payload={"type": "webhook", "data": {"body": {"order": 77}}},
+        definition_snapshot={"schema_version": 1, "name": "Demo", "nodes": [{"id": "t", "type": "webhook", "name": "Hook"}], "edges": []},
+        created_at=now,
+    )
+    queued = []
+    db = _ref_db(workflow_record=original)
+    monkeypatch.setattr("app.main.celery_app.send_task", lambda name, args: queued.append((name, args)))
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db] = lambda: (yield db)
+    try:
+        res = TestClient(app).post(f"/api/executions/{original.id}/replay")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_db, None)
+
+    assert res.status_code == 202
+    assert "execution_id" in res.json()
+    assert len(db.added) == 1
+    assert db.added[0].trigger_payload == original.trigger_payload
+    assert db.added[0].definition_snapshot == original.definition_snapshot
+    assert len(queued) == 1
+
+
+def test_synchronous_webhook_returns_custom_response(monkeypatch):
+    now = datetime.now(timezone.utc)
+    record = WorkflowRecord(
+        id=uuid4(),
+        user_id=uuid4(),
+        name="Sync Webhook",
+        description="",
+        definition={
+            "schema_version": 1,
+            "name": "Sync Webhook",
+            "nodes": [
+                {"id": "hook", "type": "webhook", "name": "Hook", "params": {"http_method": "POST", "response_mode": "response_node", "timeout_seconds": 5}},
+                {"id": "reply", "type": "respond_to_webhook", "name": "Reply", "params": {"status_code": 201, "body": {"ok": True}}},
+            ],
+            "edges": [{"id": "e1", "source": "hook", "target": "reply"}],
+        },
+        schema_version=1,
+        version=1,
+        is_active=True,
+        webhook_token="sync-token",
+        created_at=now,
+        updated_at=now,
+    )
+
+    class FakeDatabase:
+        def __init__(self):
+            self.execution = None
+            self.calls = 0
+
+        def scalar(self, _query):
+            self.calls += 1
+            if self.calls == 1:
+                return record
+            self.execution.status = "success"
+            self.execution.webhook_response = {
+                "status_code": 201,
+                "headers": {"X-Custom": "yes"},
+                "body": {"ok": True, "echo": "hi"},
+            }
+            return self.execution
+
+        def add(self, execution):
+            self.execution = execution
+
+        def commit(self):
+            pass
+
+        def refresh(self, execution):
+            execution.id = uuid4()
+
+    monkeypatch.setattr("app.main.celery_app.send_task", lambda name, args: None)
+    app.dependency_overrides[get_db] = lambda: (yield FakeDatabase())
+    try:
+        res = TestClient(app).post("/api/hooks/sync-token", json={"msg": "hi"})
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    assert res.status_code == 201
+    assert res.headers["X-Custom"] == "yes"
+    assert res.json() == {"ok": True, "echo": "hi"}

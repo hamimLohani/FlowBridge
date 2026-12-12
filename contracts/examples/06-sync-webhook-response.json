@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "name": "Synchronous webhook echo",
+  "description": "Processes a webhook payload and returns a custom JSON response synchronously.",
+  "nodes": [
+    {
+      "id": "hook",
+      "type": "webhook",
+      "name": "Webhook",
+      "params": {
+        "http_method": "POST",
+        "response_mode": "response_node",
+        "timeout_seconds": 30
+      },
+      "position": {"x": 0, "y": 120}
+    },
+    {
+      "id": "shape",
+      "type": "data_processing",
+      "name": "Enrich payload",
+      "params": {
+        "operation": "set",
+        "fields": {"received": true, "echo": "{{ item.body }}"}
+      },
+      "position": {"x": 260, "y": 120}
+    },
+    {
+      "id": "reply",
+      "type": "respond_to_webhook",
+      "name": "Respond 201",
+      "params": {
+        "status_code": 201,
+        "headers": {"X-FlowBridge": "sync"},
+        "body": {"ok": true, "echo": "{{ item.echo }}"}
+      },
+      "position": {"x": 520, "y": 120}
+    }
+  ],
+  "edges": [
+    {"id": "e1", "source": "hook", "target": "shape"},
+    {"id": "e2", "source": "shape", "target": "reply"}
+  ]
+}

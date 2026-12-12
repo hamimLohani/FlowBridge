@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any, Literal
 from urllib.parse import urlencode, urlsplit
@@ -44,7 +46,7 @@ from app.database import (
 from app.credentials import encrypt_credential
 from app.credentials import DatabaseCredentialStore
 from app.mcp_client import discover_tools
-from app.worker import celery_app
+from app.worker import REDIS_URL, _notify_execution_finished, celery_app
 
 logger = logging.getLogger("flowbridge.api")
 WEBHOOK_MAX_BODY_BYTES = 1_048_576  # 1 MiB
@@ -71,10 +73,13 @@ class ActiveRequest(BaseModel):
     is_active: bool
 
 
+HTTP_CREDENTIAL_TYPES = ("http_bearer", "http_api_key", "http_basic", "http_header")
+
+
 class CredentialRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
-    type: Literal["smtp", "mcp_auth"] = "smtp"
+    type: Literal["smtp", "mcp_auth", "http_bearer", "http_api_key", "http_basic", "http_header"] = "smtp"
     data: dict[str, Any]
 
 
@@ -415,13 +420,25 @@ def _parse_uuid(value: Any) -> UUID | None:
 
 def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID) -> None:
     email_nodes = [n for n in workflow.nodes if n.type == NodeType.SEND_EMAIL]
+    http_nodes = [
+        n
+        for n in workflow.nodes
+        if n.type == NodeType.HTTP_REQUEST and n.params.get("credential_id") not in {None, ""}
+    ]
     mcp_nodes = [n for n in workflow.nodes if n.type == NodeType.MCP_TOOL]
-    if not email_nodes and not mcp_nodes:
+    if not email_nodes and not http_nodes and not mcp_nodes:
         return
 
-    cred_ids = {
+    smtp_cred_ids = {
         parsed
         for n in email_nodes
+        if not _is_expression(n.params.get("credential_id"))
+        for parsed in [_parse_uuid(n.params.get("credential_id"))]
+        if parsed is not None
+    }
+    http_cred_ids = {
+        parsed
+        for n in http_nodes
         if not _is_expression(n.params.get("credential_id"))
         for parsed in [_parse_uuid(n.params.get("credential_id"))]
         if parsed is not None
@@ -435,13 +452,25 @@ def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID
     }
 
     owned_smtp_ids: set[UUID] = set()
-    if cred_ids:
+    if smtp_cred_ids:
         owned_smtp_ids = set(
             db.scalars(
                 select(CredentialRecord.id).where(
-                    CredentialRecord.id.in_(cred_ids),
+                    CredentialRecord.id.in_(smtp_cred_ids),
                     CredentialRecord.user_id == user_id,
                     CredentialRecord.type == "smtp",
+                )
+            ).all()
+        )
+
+    owned_http_ids: set[UUID] = set()
+    if http_cred_ids:
+        owned_http_ids = set(
+            db.scalars(
+                select(CredentialRecord.id).where(
+                    CredentialRecord.id.in_(http_cred_ids),
+                    CredentialRecord.user_id == user_id,
+                    CredentialRecord.type.in_(HTTP_CREDENTIAL_TYPES),
                 )
             ).all()
         )
@@ -469,6 +498,20 @@ def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID
                 ValidationIssue(
                     "MISSING_CREDENTIAL",
                     f"'{node.name}' references an unavailable SMTP credential",
+                    node_id=node.id,
+                )
+            )
+
+    for node in http_nodes:
+        cred_raw = node.params.get("credential_id")
+        if _is_expression(cred_raw):
+            continue
+        cred_uuid = _parse_uuid(cred_raw)
+        if cred_uuid is None or cred_uuid not in owned_http_ids:
+            issues.append(
+                ValidationIssue(
+                    "MISSING_CREDENTIAL",
+                    f"'{node.name}' references an unavailable HTTP credential",
                     node_id=node.id,
                 )
             )
@@ -656,12 +699,27 @@ def run_workflow(
     workflow = parse_workflow(workflow_record.definition)
     _validate_workflow_references(workflow, db, user.id)
     trigger = next(node for node in workflow.nodes if NODE_TYPE_SPECS[node.type].is_trigger)
-    if trigger.type != NodeType.MANUAL_TRIGGER:
-        raise HTTPException(status_code=422, detail="workflow does not have a manual trigger")
-    payload_data = body.data if body is not None and body.data is not None else trigger.params.get("sample_data", {})
-    if not isinstance(payload_data, dict):
-        raise HTTPException(status_code=422, detail="manual trigger data must be an object")
-    trigger_payload = TriggerPayload(type=TriggerType.MANUAL, data=payload_data)
+    if trigger.type not in {NodeType.MANUAL_TRIGGER, NodeType.SCHEDULE}:
+        raise HTTPException(status_code=422, detail="workflow does not have a manual or schedule trigger")
+    if trigger.type == NodeType.MANUAL_TRIGGER:
+        payload_data = body.data if body is not None and body.data is not None else trigger.params.get("sample_data", {})
+        if not isinstance(payload_data, dict):
+            raise HTTPException(status_code=422, detail="manual trigger data must be an object")
+        trigger_payload = TriggerPayload(type=TriggerType.MANUAL, data=payload_data)
+    else:
+        sample = trigger.params.get("sample_data", {})
+        extra = body.data if body is not None and body.data is not None else (sample if isinstance(sample, dict) else {})
+        if not isinstance(extra, dict):
+            raise HTTPException(status_code=422, detail="trigger data must be an object")
+        trigger_payload = TriggerPayload(
+            type=TriggerType.SCHEDULE,
+            data={
+                **extra,
+                "scheduled_at": datetime.now(timezone.utc).isoformat(),
+                "cron": trigger.params.get("cron", "*/5 * * * *"),
+                "timezone": trigger.params.get("timezone", "UTC"),
+            },
+        )
     execution = ExecutionRecord(
         workflow_id=workflow_record.id,
         user_id=user.id,
@@ -674,29 +732,17 @@ def run_workflow(
     db.commit()
     db.refresh(execution)
 
-    try:
-        celery_app.send_task(
-            "app.worker.run_execution",
-            args=[str(execution.id), str(user.id)],
-        )
-    except Exception:
-        logger.exception("Could not enqueue execution %s", execution.id)
-        execution.status = "failed"
-        execution.error = {
-            "code": "INTERNAL",
-            "message": "execution could not be queued",
-            "retryable": False,
-            "details": {},
-        }
-        execution.finished_at = datetime.now(timezone.utc)
-        db.commit()
-        raise HTTPException(status_code=503, detail="execution could not be queued") from None
+    _enqueue_execution(db, execution, user.id)
     return {"execution_id": str(execution.id)}
 
 
 def _enqueue_execution(db: Session, execution: ExecutionRecord, user_id: UUID) -> None:
     try:
-        celery_app.send_task("app.worker.run_execution", args=[str(execution.id), str(user_id)])
+        task = celery_app.send_task("app.worker.run_execution", args=[str(execution.id), str(user_id)])
+        task_id = getattr(task, "id", None)
+        if isinstance(task_id, str):
+            execution.celery_task_id = task_id
+            db.commit()
     except Exception:
         logger.exception("Could not enqueue execution %s", execution.id)
         execution.status = "failed"
@@ -730,8 +776,108 @@ async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
+def _render_webhook_sync_response(execution: ExecutionRecord) -> Response:
+    if execution.status in {"failed", "cancelled"}:
+        return JSONResponse(
+            content={
+                "error": execution.error
+                or {"code": "EXECUTION_FAILED", "message": f"execution {execution.status}"}
+            },
+            status_code=502,
+        )
+    resp = execution.webhook_response
+    if not isinstance(resp, dict):
+        return JSONResponse(
+            content={
+                "error": {
+                    "code": "WEBHOOK_NO_RESPONSE",
+                    "message": "workflow completed without producing a webhook response",
+                }
+            },
+            status_code=502,
+        )
+    status_code = int(resp.get("status_code", 200))
+    headers = {str(k): str(v) for k, v in (resp.get("headers") or {}).items()}
+    if status_code in {204, 304}:
+        return Response(status_code=status_code, headers=headers)
+    body_val = resp.get("body")
+    if isinstance(body_val, str):
+        has_content_type = any(k.lower() == "content-type" for k in headers)
+        return Response(
+            content=body_val,
+            status_code=status_code,
+            headers=headers,
+            media_type=None if has_content_type else "text/plain; charset=utf-8",
+        )
+    return JSONResponse(content=body_val, status_code=status_code, headers=headers)
+
+
+async def _wait_for_execution_completion(
+    db: Session,
+    execution_id: UUID,
+    timeout_seconds: int,
+) -> ExecutionRecord | None:
+    terminal_statuses = {"success", "failed", "cancelled"}
+    deadline = time.monotonic() + timeout_seconds
+    pubsub = None
+    redis_client = None
+    try:
+        import redis.asyncio as aioredis
+
+        redis_client = aioredis.from_url(REDIS_URL, socket_connect_timeout=1)
+        pubsub = redis_client.pubsub()
+        await pubsub.subscribe(f"flowbridge:exec:{execution_id}")
+    except Exception:
+        if pubsub is not None:
+            try:
+                await pubsub.aclose()
+            except Exception:
+                pass
+        if redis_client is not None:
+            try:
+                await redis_client.aclose()
+            except Exception:
+                pass
+        pubsub = None
+        redis_client = None
+
+    try:
+        while True:
+            expire = getattr(db, "expire_all", None)
+            if callable(expire):
+                expire()
+            current = db.scalar(select(ExecutionRecord).where(ExecutionRecord.id == execution_id))
+            if current is not None and current.status in terminal_statuses:
+                return current
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            wait_slice = min(0.25, remaining)
+            if pubsub is not None:
+                try:
+                    await asyncio.wait_for(
+                        pubsub.get_message(ignore_subscribe_messages=True, timeout=wait_slice),
+                        timeout=wait_slice + 0.05,
+                    )
+                except Exception:
+                    await asyncio.sleep(wait_slice)
+            else:
+                await asyncio.sleep(wait_slice)
+    finally:
+        if pubsub is not None:
+            try:
+                await pubsub.aclose()
+            except Exception:
+                pass
+        if redis_client is not None:
+            try:
+                await redis_client.aclose()
+            except Exception:
+                pass
+
+
 @api.api_route("/hooks/{token}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], status_code=202, tags=["triggers"])
-async def webhook_trigger(token: str, request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
+async def webhook_trigger(token: str, request: Request, db: Session = Depends(get_db)) -> Response:
     workflow_record = db.scalar(select(WorkflowRecord).where(WorkflowRecord.webhook_token == token, WorkflowRecord.is_active.is_(True)))
     if workflow_record is None:
         raise HTTPException(status_code=404, detail="webhook not found")
@@ -742,6 +888,13 @@ async def webhook_trigger(token: str, request: Request, db: Session = Depends(ge
     allowed_method = trigger.params.get("http_method", "POST")
     if request.method != allowed_method:
         raise HTTPException(status_code=405, detail=f"webhook only accepts {allowed_method}", headers={"Allow": allowed_method})
+    response_mode = trigger.params.get("response_mode", "on_received")
+    raw_timeout = trigger.params.get("timeout_seconds", 30)
+    try:
+        sync_timeout = max(1, min(120, int(raw_timeout)))
+    except (TypeError, ValueError):
+        sync_timeout = 30
+
     raw_body = await _read_bounded_body(request, WEBHOOK_MAX_BODY_BYTES)
     if not raw_body:
         body_data: Any = {}
@@ -777,10 +930,40 @@ async def webhook_trigger(token: str, request: Request, db: Session = Depends(ge
         if key:
             existing = db.scalar(select(ExecutionRecord).where(ExecutionRecord.workflow_id == workflow_record.id, ExecutionRecord.idempotency_key == key))
             if existing is not None:
-                return {"execution_id": str(existing.id)}
+                if response_mode != "on_received":
+                    if existing.status in {"success", "failed", "cancelled"}:
+                        return _render_webhook_sync_response(existing)
+                    finished_existing = await _wait_for_execution_completion(db, existing.id, sync_timeout)
+                    if finished_existing is None:
+                        return JSONResponse(
+                            content={
+                                "error": {
+                                    "code": "WEBHOOK_TIMEOUT",
+                                    "message": "workflow execution did not finish before webhook timeout",
+                                }
+                            },
+                            status_code=504,
+                        )
+                    return _render_webhook_sync_response(finished_existing)
+                return JSONResponse(content={"execution_id": str(existing.id)}, status_code=202)
         raise HTTPException(status_code=503, detail="could not queue webhook") from None
     _enqueue_execution(db, execution, workflow_record.user_id)
-    return {"execution_id": str(execution.id)}
+
+    if response_mode == "on_received":
+        return JSONResponse(content={"execution_id": str(execution.id)}, status_code=202)
+
+    finished = await _wait_for_execution_completion(db, execution.id, sync_timeout)
+    if finished is None:
+        return JSONResponse(
+            content={
+                "error": {
+                    "code": "WEBHOOK_TIMEOUT",
+                    "message": "workflow execution did not finish before webhook timeout",
+                }
+            },
+            status_code=504,
+        )
+    return _render_webhook_sync_response(finished)
 
 
 @api.post("/workflows/{workflow_id}/webhook-token/rotate", tags=["workflows"])
@@ -803,7 +986,31 @@ def list_credentials(db: Session = Depends(get_db), user: User = Depends(get_cur
 def create_credential(payload: CredentialRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, str]:
     if not payload.name.strip():
         raise HTTPException(status_code=422, detail="credential name is required")
-    if payload.type == "mcp_auth":
+    if payload.type == "http_bearer":
+        token = payload.data.get("token") or payload.data.get("bearer_token")
+        if not isinstance(token, str) or not token.strip():
+            raise HTTPException(status_code=422, detail="http_bearer credential requires a token")
+    elif payload.type == "http_api_key":
+        key = payload.data.get("key")
+        value = payload.data.get("value")
+        location = payload.data.get("location", "header")
+        if not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip():
+            raise HTTPException(status_code=422, detail="http_api_key credential requires a key and value")
+        if location not in {"header", "query"}:
+            raise HTTPException(status_code=422, detail="http_api_key location must be header or query")
+    elif payload.type == "http_basic":
+        username = payload.data.get("username")
+        password = payload.data.get("password")
+        if not isinstance(username, str) or not username.strip() or not isinstance(password, str) or not password:
+            raise HTTPException(status_code=422, detail="http_basic credential requires username and password")
+    elif payload.type == "http_header":
+        headers = payload.data.get("headers")
+        if not isinstance(headers, dict) or not headers or not all(
+            isinstance(key, str) and key.strip() and isinstance(value, str)
+            for key, value in headers.items()
+        ):
+            raise HTTPException(status_code=422, detail="http_header credential requires a non-empty headers object")
+    elif payload.type == "mcp_auth":
         token = payload.data.get("bearer_token")
         headers = payload.data.get("headers")
         has_token = isinstance(token, str) and bool(token.strip())
@@ -983,6 +1190,79 @@ def get_execution(
     result = _public_execution(execution)
     result["node_runs"] = [_public_node_run(node_run) for node_run in node_runs]
     return result
+
+
+@api.post("/executions/{execution_id}/cancel", tags=["executions"])
+def cancel_execution(
+    execution_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    execution = db.scalar(
+        select(ExecutionRecord).where(
+            ExecutionRecord.id == execution_id,
+            ExecutionRecord.user_id == user.id,
+        )
+    )
+    if execution is None:
+        raise HTTPException(status_code=404, detail="execution not found")
+    if execution.status in {"success", "failed", "cancelled"}:
+        raise HTTPException(status_code=409, detail="execution is already finished")
+
+    now = datetime.now(timezone.utc)
+    updated = db.scalar(
+        update(ExecutionRecord)
+        .where(
+            ExecutionRecord.id == execution_id,
+            ExecutionRecord.user_id == user.id,
+            ExecutionRecord.status.in_(["queued", "running"]),
+        )
+        .values(status="cancelled", finished_at=now)
+        .returning(ExecutionRecord)
+    )
+    if updated is None:
+        raise HTTPException(status_code=409, detail="execution is already finished")
+    db.commit()
+    db.refresh(updated)
+
+    task_id = updated.celery_task_id or str(updated.id)
+    try:
+        celery_app.control.revoke(task_id, terminate=True)
+    except Exception:
+        logger.debug("Could not revoke Celery task %s", task_id, exc_info=True)
+    _notify_execution_finished(str(updated.id))
+    return _public_execution(updated)
+
+
+@api.post("/executions/{execution_id}/replay", status_code=202, tags=["executions"])
+def replay_execution(
+    execution_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    execution = db.scalar(
+        select(ExecutionRecord).where(
+            ExecutionRecord.id == execution_id,
+            ExecutionRecord.user_id == user.id,
+        )
+    )
+    if execution is None:
+        raise HTTPException(status_code=404, detail="execution not found")
+    workflow = parse_workflow(execution.definition_snapshot)
+    _validate_workflow_references(workflow, db, user.id)
+    replay = ExecutionRecord(
+        workflow_id=execution.workflow_id,
+        user_id=user.id,
+        status="queued",
+        trigger_type=execution.trigger_type,
+        trigger_payload=execution.trigger_payload,
+        definition_snapshot=execution.definition_snapshot,
+    )
+    db.add(replay)
+    db.commit()
+    db.refresh(replay)
+    _enqueue_execution(db, replay, user.id)
+    return {"execution_id": str(replay.id)}
 
 
 def _public_execution(execution: ExecutionRecord) -> dict[str, Any]:

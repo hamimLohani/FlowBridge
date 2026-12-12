@@ -7,13 +7,20 @@ import {
   CircleDashed,
   Clock3,
   GitBranch,
+  GitFork,
+  GitMerge,
   Globe2,
+  Hourglass,
+  ListTree,
   LoaderCircle,
   Mail,
   Play,
   PlugZap,
   RefreshCw,
+  Reply,
+  RotateCcw,
   SkipForward,
+  Square,
   XCircle,
 } from "lucide-react";
 import { apiRequest, getErrorMessage } from "./api";
@@ -21,11 +28,17 @@ import { apiRequest, getErrorMessage } from "./api";
 const nodeIcons = {
   manual_trigger: Play,
   webhook: CircleDashed,
+  schedule: Clock3,
   http_request: Globe2,
   data_processing: Braces,
   condition: GitBranch,
+  switch: GitFork,
+  merge: GitMerge,
+  split_out: ListTree,
+  wait: Hourglass,
   send_email: Mail,
   mcp_tool: PlugZap,
+  respond_to_webhook: Reply,
 };
 
 const terminal = new Set(["success", "failed", "cancelled"]);
@@ -86,10 +99,11 @@ function NodeRunCard({ run, attempts }) {
   );
 }
 
-export default function RunPage({ executionId, onBack, onOpenWorkflow }) {
+export default function RunPage({ executionId, onBack, onOpenWorkflow, onOpenRun }) {
   const [execution, setExecution] = useState(null);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -128,6 +142,35 @@ export default function RunPage({ executionId, onBack, onOpenWorkflow }) {
     }));
   }, [execution?.node_runs]);
 
+  async function cancelRun() {
+    if (!execution || actionBusy) return;
+    setActionBusy(true);
+    try {
+      const cancelled = await apiRequest(`/executions/${executionId}/cancel`, { method: "POST" });
+      setExecution((current) => ({ ...(current ?? {}), ...cancelled }));
+      setError("");
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function replayRun() {
+    if (!execution || actionBusy) return;
+    setActionBusy(true);
+    try {
+      const replayed = await apiRequest(`/executions/${executionId}/replay`, { method: "POST" });
+      if (onOpenRun) {
+        onOpenRun(replayed.execution_id, execution.workflow_id);
+      }
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   return (
     <div className="run-page">
       <header className="run-topbar">
@@ -139,9 +182,20 @@ export default function RunPage({ executionId, onBack, onOpenWorkflow }) {
           <span className="crumb-current">Run details</span>
         </div>
         {execution && (
-          <div className={`execution-status ${execution.status}`}>
-            <StatusIcon status={execution.status} />
-            {execution.status}
+          <div className="run-topbar-actions">
+            {!terminal.has(execution.status) ? (
+              <button type="button" className="button secondary compact" onClick={cancelRun} disabled={actionBusy}>
+                <Square size={13} /> <span>{actionBusy ? "Cancelling…" : "Cancel"}</span>
+              </button>
+            ) : (
+              <button type="button" className="button secondary compact" onClick={replayRun} disabled={actionBusy}>
+                <RotateCcw size={14} /> <span>{actionBusy ? "Queueing…" : "Replay"}</span>
+              </button>
+            )}
+            <div className={`execution-status ${execution.status}`}>
+              <StatusIcon status={execution.status} />
+              {execution.status}
+            </div>
           </div>
         )}
       </header>

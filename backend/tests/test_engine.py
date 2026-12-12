@@ -605,3 +605,72 @@ def test_expression_returns_none_or_empty_string_for_missing_nested_paths():
     assert output["missing_key"] is None
     assert output["missing_index"] is None
     assert output["greeting"] == "Hi !"
+
+
+def test_schedule_trigger_builds_default_payload_and_runs():
+    workflow = graph(
+        [
+            node("sched", "schedule", {"cron": "0 9 * * *", "timezone": "UTC", "sample_data": {"env": "prod"}}),
+            node("shape", "data_processing", {"fields": {"env": "{{ item.env }}", "cron": "{{ item.cron }}"}}),
+        ],
+        [edge("e1", "sched", "shape")],
+    )
+
+    result = run(workflow)
+
+    assert result.status == ExecutionStatus.SUCCESS
+    out = result.outputs["shape"]["main"].first()
+    assert out["env"] == "prod"
+    assert out["cron"] == "0 9 * * *"
+    assert "scheduled_at" in out
+
+
+def test_webhook_response_modes_extract_custom_and_last_node_responses():
+    sync_node_wf = graph(
+        [
+            node("hook", "webhook", {"http_method": "POST", "response_mode": "response_node"}),
+            node("shape", "data_processing", {"fields": {"id": "{{ item.body.id }}", "ok": True}}),
+            node("reply", "respond_to_webhook", {"status_code": 201, "headers": {"X-Test": "1"}, "body": {"created": "{{ item.id }}"}}),
+        ],
+        [edge("e1", "hook", "shape"), edge("e2", "shape", "reply")],
+    )
+    payload = {"type": "webhook", "data": {"method": "POST", "headers": {}, "query": {}, "body": {"id": "ord_9"}}}
+    res1 = run(sync_node_wf, payload)
+    assert res1.status == ExecutionStatus.SUCCESS
+    assert res1.webhook_response == {"status_code": 201, "headers": {"X-Test": "1"}, "body": {"created": "ord_9"}}
+
+    last_node_wf = graph(
+        [
+            node("hook", "webhook", {"http_method": "POST", "response_mode": "last_node"}),
+            node("shape", "data_processing", {"operation": "set", "fields": {"echo": "{{ item.body.id }}"}}),
+            node("pick", "data_processing", {"operation": "pick", "keys": ["echo"]}),
+        ],
+        [edge("e1", "hook", "shape"), edge("e2", "shape", "pick")],
+    )
+    res2 = run(last_node_wf, payload)
+    assert res2.status == ExecutionStatus.SUCCESS
+    assert res2.webhook_response == {"status_code": 200, "headers": {}, "body": {"echo": "ord_9"}}
+
+
+def test_engine_stops_and_skips_remaining_nodes_when_cancelled():
+    workflow = graph(
+        [
+            node("start", "manual_trigger"),
+            node("step1", "data_processing", {"fields": {"a": 1}}),
+            node("step2", "data_processing", {"fields": {"b": 2}}),
+        ],
+        [edge("e1", "start", "step1"), edge("e2", "step1", "step2")],
+    )
+    checks = 0
+
+    def cancel_after_step1() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks > 2
+
+    result = asyncio.run(WorkflowEngine().run(workflow, should_cancel=cancel_after_step1))
+
+    assert result.status == ExecutionStatus.CANCELLED
+    assert result.node_statuses["start"] == NodeRunStatus.SUCCESS
+    assert result.node_statuses["step1"] == NodeRunStatus.SUCCESS
+    assert result.node_statuses["step2"] == NodeRunStatus.SKIPPED

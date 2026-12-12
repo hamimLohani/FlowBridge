@@ -5,24 +5,59 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from celery import Celery
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
-from app.contracts import ErrorCode, ExecutionStatus, NodeRunStatus, TriggerPayload, parse_workflow
-from app.database import ExecutionRecord, NodeRunRecord, SessionLocal
+from app.contracts import ErrorCode, ExecutionStatus, NodeRunStatus, NodeType, TriggerPayload, TriggerType, due_slot, parse_workflow
+from app.database import ExecutionRecord, NodeRunRecord, SessionLocal, WorkflowRecord
 from app.engine import WorkflowEngine
 from app.credentials import DatabaseCredentialStore
 
 logger = logging.getLogger("flowbridge.worker")
 
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+
 celery_app = Celery(
     "flowbridge",
-    broker=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+    broker=REDIS_URL,
 )
 celery_app.conf.update(
     task_default_queue="flowbridge",
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    beat_schedule={
+        "dispatch-due-schedules": {
+            "task": "app.worker.dispatch_due_schedules",
+            "schedule": 30.0,
+        }
+    },
 )
+
+
+def _is_execution_cancelled(execution_id: UUID, user_id: UUID) -> bool:
+    try:
+        with SessionLocal() as db:
+            status = db.scalar(
+                select(ExecutionRecord.status).where(
+                    ExecutionRecord.id == execution_id,
+                    ExecutionRecord.user_id == user_id,
+                )
+            )
+            return status == ExecutionStatus.CANCELLED.value
+    except Exception:
+        return False
+
+
+def _notify_execution_finished(execution_id: str) -> None:
+    try:
+        import redis
+
+        client = redis.Redis.from_url(REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
+        try:
+            client.publish(f"flowbridge:exec:{execution_id}", "done")
+        finally:
+            client.close()
+    except Exception:
+        pass
 
 
 @celery_app.task(name="app.worker.run_execution")
@@ -54,6 +89,7 @@ def run_execution(execution_id: str, user_id: str) -> dict[str, str]:
         user_id = str(execution.user_id)
         db.commit()
 
+    webhook_response = None
     try:
         workflow = parse_workflow(definition)
         run_timeout = max(1, int(os.getenv("FLOWBRIDGE_RUN_TIMEOUT_SECONDS", "3600")))
@@ -65,6 +101,7 @@ def run_execution(execution_id: str, user_id: str) -> dict[str, str]:
                 workflow_id=workflow_id,
                 user_id=user_id,
                 credentials=DatabaseCredentialStore(user_id),
+                should_cancel=lambda: _is_execution_cancelled(parsed_id, parsed_user_id),
             ),
             timeout=run_timeout,
         ))
@@ -73,6 +110,7 @@ def run_execution(execution_id: str, user_id: str) -> dict[str, str]:
         attempt_results = run_result.attempt_results
         node_inputs = run_result.node_inputs
         node_statuses = run_result.node_statuses
+        webhook_response = run_result.webhook_response
     except asyncio.TimeoutError:
         logger.error("Execution %s exceeded its %ss run timeout", execution_id, run_timeout)
         final_status = ExecutionStatus.FAILED.value
@@ -175,9 +213,115 @@ def run_execution(execution_id: str, user_id: str) -> dict[str, str]:
                     )
                 )
 
-        execution_record.status = final_status
-        execution_record.error = execution_error
-        execution_record.finished_at = finished_at
+        if execution_record.status == ExecutionStatus.CANCELLED.value:
+            final_status = ExecutionStatus.CANCELLED.value
+            execution_record.webhook_response = None
+            if execution_record.finished_at is None:
+                execution_record.finished_at = finished_at
+        else:
+            execution_record.status = final_status
+            execution_record.error = execution_error
+            execution_record.webhook_response = webhook_response
+            execution_record.finished_at = finished_at
         db.commit()
 
+    _notify_execution_finished(execution_id)
     return {"status": final_status}
+
+
+@celery_app.task(name="app.worker.dispatch_due_schedules")
+def dispatch_due_schedules(now_iso: str | None = None) -> dict[str, int]:
+    now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    dispatched = 0
+    with SessionLocal() as db:
+        workflows = db.scalars(
+            select(WorkflowRecord).where(WorkflowRecord.is_active.is_(True))
+        ).all()
+        for record in workflows:
+            try:
+                workflow = parse_workflow(record.definition)
+            except Exception:
+                logger.warning("Skipping invalid scheduled workflow %s", record.id)
+                continue
+            trigger = next(
+                (node for node in workflow.nodes if node.type == NodeType.SCHEDULE),
+                None,
+            )
+            if trigger is None:
+                continue
+            cron_expr = trigger.params.get("cron", "*/5 * * * *")
+            tz_name = trigger.params.get("timezone", "UTC")
+            try:
+                slot = due_slot(cron_expr, tz_name, now=now)
+            except ValueError:
+                logger.warning("Invalid cron/timezone on workflow %s", record.id)
+                continue
+            if slot is None:
+                continue
+            if record.last_scheduled_at is not None and record.last_scheduled_at >= slot:
+                continue
+
+            claimed_id = db.scalar(
+                update(WorkflowRecord)
+                .where(
+                    WorkflowRecord.id == record.id,
+                    WorkflowRecord.is_active.is_(True),
+                    or_(
+                        WorkflowRecord.last_scheduled_at.is_(None),
+                        WorkflowRecord.last_scheduled_at < slot,
+                    ),
+                )
+                .values(last_scheduled_at=slot)
+                .returning(WorkflowRecord.id)
+            )
+            if claimed_id is None:
+                db.rollback()
+                continue
+
+            sample = trigger.params.get("sample_data", {})
+            extra = sample if isinstance(sample, dict) else {}
+            trigger_payload = TriggerPayload(
+                type=TriggerType.SCHEDULE,
+                data={
+                    **extra,
+                    "scheduled_at": slot.isoformat(),
+                    "cron": cron_expr,
+                    "timezone": tz_name,
+                },
+            )
+            execution = ExecutionRecord(
+                workflow_id=record.id,
+                user_id=record.user_id,
+                status="queued",
+                trigger_type=TriggerType.SCHEDULE.value,
+                trigger_payload=trigger_payload.model_dump(mode="json"),
+                definition_snapshot=workflow.model_dump(mode="json"),
+            )
+            db.add(execution)
+            db.commit()
+            db.refresh(execution)
+
+            try:
+                task = celery_app.send_task(
+                    "app.worker.run_execution",
+                    args=[str(execution.id), str(record.user_id)],
+                )
+                task_id = getattr(task, "id", None)
+                if isinstance(task_id, str):
+                    execution.celery_task_id = task_id
+                    db.commit()
+                dispatched += 1
+            except Exception:
+                logger.exception("Could not enqueue scheduled execution %s", execution.id)
+                execution.status = ExecutionStatus.FAILED.value
+                execution.error = {
+                    "code": ErrorCode.INTERNAL.value,
+                    "message": "scheduled execution could not be queued",
+                    "retryable": False,
+                    "details": {},
+                }
+                execution.finished_at = datetime.now(timezone.utc)
+                db.commit()
+    return {"dispatched": dispatched}

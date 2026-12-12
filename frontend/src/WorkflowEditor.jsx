@@ -17,13 +17,18 @@ import {
   CircleHelp,
   Clock3,
   GitBranch,
+  GitFork,
+  GitMerge,
   Globe2,
+  Hourglass,
+  ListTree,
   LoaderCircle,
   Mail,
   Play,
   Plus,
   PlugZap,
   Radio,
+  Reply,
   Save,
   Trash2,
   X,
@@ -35,11 +40,17 @@ const nodeTypes = { workflowNode: WorkflowNode };
 const nodeIcons = {
   manual_trigger: Play,
   webhook: Radio,
+  schedule: Clock3,
   http_request: Globe2,
   data_processing: Braces,
   condition: GitBranch,
+  switch: GitFork,
+  merge: GitMerge,
+  split_out: ListTree,
+  wait: Hourglass,
   send_email: Mail,
   mcp_tool: PlugZap,
+  respond_to_webhook: Reply,
 };
 
 function FitViewOnNodeCount({ count }) {
@@ -180,7 +191,11 @@ function ParamField({ name, schema, value, nodeType, onChange, onValidityChange 
       </label>
     );
   }
-  if (schema.type === "object" || schema.type === "array" || (nodeType === "http_request" && name === "body")) {
+  if (
+    schema.type === "object"
+    || schema.type === "array"
+    || ((nodeType === "http_request" || nodeType === "respond_to_webhook") && name === "body")
+  ) {
     return (
       <JsonField
         name={name}
@@ -340,13 +355,22 @@ function NodeInspector({ node, onUpdate, onDelete, invalidFields, onValidityChan
         </label>
         <div className="divider-label"><span>Parameters</span></div>
         {Object.entries(properties).map(([name, schema]) => (
-          name === "credential_id" ? <label className="field" key={name}>
+          name === "credential_id" && node.data.nodeType === "http_request" ? <label className="field" key={name}>
+            <span>HTTP authentication (optional)</span>
+            <select value={node.data.params[name] ?? ""} onChange={(event) => onUpdate({ params: { ...node.data.params, [name]: event.target.value || null } })}>
+              <option value="">None</option>
+              {credentials.filter((credential) => ["http_bearer", "http_api_key", "http_basic", "http_header"].includes(credential.type)).map((credential) => (
+                <option key={credential.id} value={credential.id}>{credential.name} ({credential.type.replace("http_", "")})</option>
+              ))}
+            </select>
+            <button className="button secondary compact" type="button" onClick={() => onManageCredentials("http_bearer")}>Add HTTP credential</button>
+          </label> : name === "credential_id" ? <label className="field" key={name}>
             <span>SMTP credential</span>
             <select value={node.data.params[name] ?? ""} onChange={(event) => onUpdate({ params: { ...node.data.params, [name]: event.target.value } })}>
               <option value="">Choose a credential</option>
               {credentials.filter((credential) => credential.type === "smtp").map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}
             </select>
-            <button className="button secondary compact" type="button" onClick={onManageCredentials}>Manage email credentials</button>
+            <button className="button secondary compact" type="button" onClick={() => onManageCredentials("smtp")}>Manage email credentials</button>
           </label> : node.data.nodeType === "mcp_tool" && name === "server_id" ? <label className="field" key={name}>
             <span>MCP server</span><select value={node.data.params.server_id ?? ""} onChange={(event) => { const server = mcpServers.find((item) => item.id === event.target.value); const firstTool = server?.tools_cache?.[0]; onUpdate({ params: { ...node.data.params, server_id: event.target.value, tool_name: firstTool?.name ?? "", arguments: schemaDefault(firstTool?.input_schema ?? { type: "object", properties: {} }) } }); }}><option value="">Choose a server</option>{mcpServers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}</select>
             <button className="button secondary compact" type="button" onClick={onManageMcpServers}>Manage MCP servers</button>
@@ -465,7 +489,21 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [credentials, setCredentials] = useState([]);
   const [credentialDialog, setCredentialDialog] = useState(false);
-  const [credentialForm, setCredentialForm] = useState({ name: "", host: "", port: "587", username: "", password: "", from_address: "", starttls: true });
+  const [credentialForm, setCredentialForm] = useState({
+    type: "smtp",
+    name: "",
+    host: "",
+    port: "587",
+    username: "",
+    password: "",
+    from_address: "",
+    starttls: true,
+    token: "",
+    key: "",
+    value: "",
+    location: "header",
+    headersJson: "{\n  \"X-API-Key\": \"\"\n}",
+  });
   const [credentialSaving, setCredentialSaving] = useState(false);
   const [mcpServers, setMcpServers] = useState([]);
   const [mcpDialog, setMcpDialog] = useState(false);
@@ -701,20 +739,59 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     }
   }
 
+  function openCredentialDialog(defaultType = "smtp") {
+    setCredentialForm((form) => ({ ...form, type: defaultType }));
+    setCredentialDialog(true);
+  }
+
   async function saveCredential(event) {
     event.preventDefault();
     setCredentialSaving(true);
     try {
-      const created = await apiRequest("/credentials", { method: "POST", body: {
-        name: credentialForm.name,
-        type: "smtp",
-        data: { host: credentialForm.host, port: Number(credentialForm.port), username: credentialForm.username, password: credentialForm.password, from_address: credentialForm.from_address || undefined, starttls: credentialForm.starttls },
-      } });
+      let data;
+      if (credentialForm.type === "smtp") {
+        data = {
+          host: credentialForm.host,
+          port: Number(credentialForm.port),
+          username: credentialForm.username,
+          password: credentialForm.password,
+          from_address: credentialForm.from_address || undefined,
+          starttls: credentialForm.starttls,
+        };
+      } else if (credentialForm.type === "http_bearer") {
+        data = { token: credentialForm.token };
+      } else if (credentialForm.type === "http_api_key") {
+        data = { key: credentialForm.key, value: credentialForm.value, location: credentialForm.location };
+      } else if (credentialForm.type === "http_basic") {
+        data = { username: credentialForm.username, password: credentialForm.password };
+      } else {
+        data = { headers: JSON.parse(credentialForm.headersJson) };
+      }
+      const created = await apiRequest("/credentials", {
+        method: "POST",
+        body: { name: credentialForm.name, type: credentialForm.type, data },
+      });
       setCredentials((items) => [...items, created].sort((a, b) => a.name.localeCompare(b.name)));
-      updateSelected({ params: { ...selectedNode.data.params, credential_id: created.id } });
+      if (selectedNode) {
+        updateSelected({ params: { ...selectedNode.data.params, credential_id: created.id } });
+      }
       setCredentialDialog(false);
-      setCredentialForm({ name: "", host: "", port: "587", username: "", password: "", from_address: "", starttls: true });
-      setNotice({ kind: "success", text: "SMTP credential saved securely" });
+      setCredentialForm({
+        type: credentialForm.type,
+        name: "",
+        host: "",
+        port: "587",
+        username: "",
+        password: "",
+        from_address: "",
+        starttls: true,
+        token: "",
+        key: "",
+        value: "",
+        location: "header",
+        headersJson: "{\n  \"X-API-Key\": \"\"\n}",
+      });
+      setNotice({ kind: "success", text: "Credential saved securely" });
     } catch (error) {
       setNotice({ kind: "error", text: getErrorMessage(error) });
     } finally {
@@ -792,7 +869,9 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
         body: { is_active: !record.is_active },
       });
       setRecord((current) => ({ ...current, is_active: updated.is_active }));
-      setNotice({ kind: "success", text: updated.is_active ? "Webhook activated" : "Webhook paused" });
+      const isScheduled = nodes.some((node) => node.data.nodeType === "schedule");
+      const subject = isScheduled ? "Schedule" : "Webhook";
+      setNotice({ kind: "success", text: updated.is_active ? `${subject} activated` : `${subject} paused` });
     } catch (error) {
       setNotice({ kind: "error", text: getErrorMessage(error) });
     }
@@ -879,6 +958,24 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
                 <button type="button" onClick={async () => { await navigator.clipboard.writeText(`${window.location.origin}${record.webhook_url}`); setNotice({ kind: "success", text: "Webhook URL copied" }); }}>Copy URL</button>
                 <button type="button" onClick={rotateWebhookToken}>Rotate</button>
               </div>}
+              {record?.id && nodes.find((node) => node.data.nodeType === "schedule") && (() => {
+                const scheduleNode = nodes.find((node) => node.data.nodeType === "schedule");
+                const cron = scheduleNode?.data?.params?.cron || "*/5 * * * *";
+                const tz = scheduleNode?.data?.params?.timezone || "UTC";
+                return (
+                  <div className={`webhook-chip ${record.is_active ? "" : "is-paused"}`}>
+                    <button
+                      type="button"
+                      className={`webhook-state ${record.is_active ? "active" : "paused"}`}
+                      onClick={toggleWorkflowActive}
+                      title={record.is_active ? "Pause schedule" : "Activate schedule"}
+                    >
+                      {record.is_active ? "Active" : "Paused"}
+                    </button>
+                    <code>{cron} · {tz}</code>
+                  </div>
+                );
+              })()}
               <span className="canvas-count">{nodes.length} nodes <span>·</span> {edges.length} connections</span>
               <button className="button secondary compact add-node-mobile" onClick={() => setLibraryOpen(true)}><Plus size={15} /> Add node</button>
             </div>
@@ -925,7 +1022,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
             invalidFields={invalidFields}
             onValidityChange={setFieldValidity}
             credentials={credentials}
-            onManageCredentials={() => setCredentialDialog(true)}
+            onManageCredentials={openCredentialDialog}
             mcpServers={mcpServers}
             onManageMcpServers={() => setMcpDialog(true)}
             onCopyExpression={async (expr) => {
@@ -963,9 +1060,37 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
       )}
       {credentialDialog && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCredentialDialog(false); }}>
         <form className="dialog-card" onSubmit={saveCredential}>
-          <div className="dialog-heading"><div><span className="panel-kicker">EMAIL DELIVERY</span><h2>Add SMTP credential</h2></div><button type="button" className="icon-button" onClick={() => setCredentialDialog(false)} aria-label="Close"><X size={17} /></button></div>
-          {[["name", "Credential name"], ["host", "SMTP host"], ["port", "Port"], ["username", "Username"], ["password", "Password"], ["from_address", "Default from address"]].map(([key, label]) => <label className="field" key={key}><span>{label}</span><input required={key !== "from_address"} type={key === "password" ? "password" : key === "port" ? "number" : "text"} value={credentialForm[key]} onChange={(event) => setCredentialForm((form) => ({ ...form, [key]: event.target.value }))} /></label>)}
-          <label className="toggle-field"><span>Use STARTTLS</span><input type="checkbox" checked={credentialForm.starttls} onChange={(event) => setCredentialForm((form) => ({ ...form, starttls: event.target.checked }))} /></label>
+          <div className="dialog-heading"><div><span className="panel-kicker">CREDENTIALS</span><h2>Add credential</h2></div><button type="button" className="icon-button" onClick={() => setCredentialDialog(false)} aria-label="Close"><X size={17} /></button></div>
+          <label className="field">
+            <span>Credential type</span>
+            <select value={credentialForm.type} onChange={(event) => setCredentialForm((form) => ({ ...form, type: event.target.value }))}>
+              <option value="smtp">SMTP (Email)</option>
+              <option value="http_bearer">HTTP Bearer Token</option>
+              <option value="http_api_key">HTTP API Key</option>
+              <option value="http_basic">HTTP Basic Auth</option>
+              <option value="http_header">HTTP Custom Headers</option>
+            </select>
+          </label>
+          <label className="field"><span>Credential name</span><input required type="text" value={credentialForm.name} onChange={(event) => setCredentialForm((form) => ({ ...form, name: event.target.value }))} /></label>
+          {credentialForm.type === "smtp" && <>
+            {[["host", "SMTP host"], ["port", "Port"], ["username", "Username"], ["password", "Password"], ["from_address", "Default from address"]].map(([key, label]) => <label className="field" key={key}><span>{label}</span><input required={key !== "from_address"} type={key === "password" ? "password" : key === "port" ? "number" : "text"} value={credentialForm[key]} onChange={(event) => setCredentialForm((form) => ({ ...form, [key]: event.target.value }))} /></label>)}
+            <label className="toggle-field"><span>Use STARTTLS</span><input type="checkbox" checked={credentialForm.starttls} onChange={(event) => setCredentialForm((form) => ({ ...form, starttls: event.target.checked }))} /></label>
+          </>}
+          {credentialForm.type === "http_bearer" && (
+            <label className="field"><span>Bearer token</span><input required type="password" value={credentialForm.token} onChange={(event) => setCredentialForm((form) => ({ ...form, token: event.target.value }))} /></label>
+          )}
+          {credentialForm.type === "http_api_key" && <>
+            <label className="field"><span>Key name</span><input required type="text" placeholder="X-API-Key" value={credentialForm.key} onChange={(event) => setCredentialForm((form) => ({ ...form, key: event.target.value }))} /></label>
+            <label className="field"><span>Value</span><input required type="password" value={credentialForm.value} onChange={(event) => setCredentialForm((form) => ({ ...form, value: event.target.value }))} /></label>
+            <label className="field"><span>Send in</span><select value={credentialForm.location} onChange={(event) => setCredentialForm((form) => ({ ...form, location: event.target.value }))}><option value="header">Header</option><option value="query">Query string</option></select></label>
+          </>}
+          {credentialForm.type === "http_basic" && <>
+            <label className="field"><span>Username</span><input required type="text" value={credentialForm.username} onChange={(event) => setCredentialForm((form) => ({ ...form, username: event.target.value }))} /></label>
+            <label className="field"><span>Password</span><input required type="password" value={credentialForm.password} onChange={(event) => setCredentialForm((form) => ({ ...form, password: event.target.value }))} /></label>
+          </>}
+          {credentialForm.type === "http_header" && (
+            <label className="field"><span>Headers (JSON object)</span><textarea className="code-input" rows={4} spellCheck="false" value={credentialForm.headersJson} onChange={(event) => setCredentialForm((form) => ({ ...form, headersJson: event.target.value }))} /></label>
+          )}
           <p className="muted-copy">Secrets are encrypted before they are stored and are never shown again.</p>
           <div className="dialog-actions"><button className="button secondary" type="button" onClick={() => setCredentialDialog(false)}>Cancel</button><button className="button primary" type="submit" disabled={credentialSaving}>{credentialSaving ? "Saving…" : "Save credential"}</button></div>
         </form>

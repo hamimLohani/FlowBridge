@@ -44,12 +44,66 @@
           ],
           "title": "Http Method",
           "type": "string"
+        },
+        "response_mode": {
+          "default": "on_received",
+          "description": "on_received returns 202 immediately; last_node or response_node waits and returns an HTTP response.",
+          "enum": [
+            "on_received",
+            "last_node",
+            "response_node"
+          ],
+          "title": "Response Mode",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 30,
+          "description": "Max seconds to wait for a synchronous webhook response.",
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
         }
       },
       "title": "WebhookParams",
       "type": "object"
     },
     "type": "webhook"
+  },
+  {
+    "category": "trigger",
+    "description": "Start the workflow on a cron schedule.",
+    "is_trigger": true,
+    "label": "Schedule Trigger",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "cron": {
+          "default": "*/5 * * * *",
+          "description": "5-field cron expression (minute hour day month weekday).",
+          "title": "Cron",
+          "type": "string"
+        },
+        "sample_data": {
+          "additionalProperties": true,
+          "description": "Optional static payload merged into each scheduled trigger run.",
+          "title": "Sample Data",
+          "type": "object"
+        },
+        "timezone": {
+          "default": "UTC",
+          "description": "IANA timezone name, e.g. UTC or Asia/Dhaka.",
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "title": "ScheduleParams",
+      "type": "object"
+    },
+    "type": "schedule"
   },
   {
     "category": "action",
@@ -65,6 +119,19 @@
         "body": {
           "default": null,
           "title": "Body"
+        },
+        "credential_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional saved HTTP auth credential.",
+          "title": "Credential Id"
         },
         "fail_on_error_status": {
           "default": true,
@@ -204,6 +271,164 @@
     "type": "condition"
   },
   {
+    "category": "logic",
+    "description": "Route items across up to 3 rules or default.",
+    "is_trigger": false,
+    "label": "Switch",
+    "outputs": [
+      "case_0",
+      "case_1",
+      "case_2",
+      "default"
+    ],
+    "params_schema": {
+      "$defs": {
+        "SwitchRule": {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "description": "Value or expression to test, e.g. {{ item.status }}.",
+              "title": "Left"
+            },
+            "operator": {
+              "default": "equals",
+              "enum": [
+                "equals",
+                "not_equals",
+                "contains",
+                "gt",
+                "gte",
+                "lt",
+                "lte",
+                "is_empty",
+                "is_not_empty"
+              ],
+              "title": "Operator",
+              "type": "string"
+            },
+            "right": {
+              "default": null,
+              "title": "Right"
+            }
+          },
+          "required": [
+            "left"
+          ],
+          "title": "SwitchRule",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "description": "Up to 3 ordered rules routed to case_0, case_1, case_2; unmatched items route to default.",
+          "items": {
+            "$ref": "#/$defs/SwitchRule"
+          },
+          "maxItems": 3,
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "title": "SwitchParams",
+      "type": "object"
+    },
+    "type": "switch"
+  },
+  {
+    "category": "logic",
+    "description": "Combine items from incoming branches.",
+    "is_trigger": false,
+    "label": "Merge",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "default": "",
+          "description": "Field name used by combine_by_key or dedupe (empty dedupes by full item JSON).",
+          "title": "Key",
+          "type": "string"
+        },
+        "mode": {
+          "default": "append",
+          "enum": [
+            "append",
+            "combine_by_key",
+            "dedupe"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "title": "MergeParams",
+      "type": "object"
+    },
+    "type": "merge"
+  },
+  {
+    "category": "logic",
+    "description": "Expand an array field into individual items.",
+    "is_trigger": false,
+    "label": "Split Out",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "default": "items",
+          "description": "Dot-path to the array field to split into items.",
+          "title": "Field",
+          "type": "string"
+        },
+        "include_parent": {
+          "default": false,
+          "description": "Merge parent item fields into each emitted item.",
+          "title": "Include Parent",
+          "type": "boolean"
+        },
+        "target_key": {
+          "default": "value",
+          "description": "Key used when array elements are primitives.",
+          "title": "Target Key",
+          "type": "string"
+        }
+      },
+      "title": "SplitOutParams",
+      "type": "object"
+    },
+    "type": "split_out"
+  },
+  {
+    "category": "logic",
+    "description": "Pause execution before forwarding items.",
+    "is_trigger": false,
+    "label": "Wait",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "seconds": {
+          "default": 1.0,
+          "description": "Seconds to pause before forwarding items.",
+          "maximum": 300,
+          "minimum": 0,
+          "title": "Seconds",
+          "type": "number"
+        }
+      },
+      "title": "WaitParams",
+      "type": "object"
+    },
+    "type": "wait"
+  },
+  {
     "category": "action",
     "description": "Send an email over SMTP.",
     "is_trigger": false,
@@ -290,5 +515,43 @@
       "type": "object"
     },
     "type": "mcp_tool"
+  },
+  {
+    "category": "action",
+    "description": "Send a custom HTTP response back to the caller.",
+    "is_trigger": false,
+    "label": "Respond to Webhook",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "default": "{{ item }}",
+          "description": "Response body (JSON or text). Supports {{ expressions }}.",
+          "title": "Body"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "HTTP response headers.",
+          "title": "Headers",
+          "type": "object"
+        },
+        "status_code": {
+          "default": 200,
+          "description": "HTTP status code to return.",
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Status Code",
+          "type": "integer"
+        }
+      },
+      "title": "RespondToWebhookParams",
+      "type": "object"
+    },
+    "type": "respond_to_webhook"
   }
 ]
