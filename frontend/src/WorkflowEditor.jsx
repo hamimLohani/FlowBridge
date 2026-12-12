@@ -1412,7 +1412,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     const onKeyDown = (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        if (!saving && invalidFields.length === 0) {
+        if (!loading && !saving && invalidFields.length === 0) {
           saveWorkflow();
         }
       }
