@@ -64,6 +64,23 @@
           "title": "Params",
           "type": "object"
         },
+        "pinned_data": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional mock output items used during editor step/canvas tests.",
+          "title": "Pinned Data"
+        },
         "position": {
           "$ref": "#/$defs/Position"
         },

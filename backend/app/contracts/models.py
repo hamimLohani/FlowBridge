@@ -162,6 +162,10 @@ class Node(_Strict):
     # "continue": the node is marked failed, the execution carries on,
     #             and everything wired only to this node is skipped.
     on_error: Literal["stop", "continue"] = "stop"
+    pinned_data: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="Optional mock output items used during editor step/canvas tests.",
+    )
 
 
 class Edge(_Strict):

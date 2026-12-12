@@ -25,8 +25,10 @@ Errors always look like `{ "error": { "code": "...", "message": "...", "issues":
 | PATCH | `/workflows/{id}/active` | Toggle active state | Body `{ "is_active": true \| false }`. Paused workflows return `404` on `/hooks/{token}`. |
 | DELETE | `/workflows/{id}` | Delete | |
 | POST | `/workflows/{id}/run` | Manual run | Creates `queued` execution, enqueues the Celery job, returns `202 { execution_id }`. Optional body: `{ "data": {...} }`; defaults to trigger `sample_data`. |
+| POST | `/workflows/test-step` | Test single node | Synchronous editor step test (`definition`, `node_id`, optional `trigger_data`, `cached_outputs`, `use_pinned_data`). |
 | GET | `/workflows/{id}/executions` | Run list | |
-| GET | `/executions/{id}` | Run detail | Execution plus its `node_runs`. Poll every 2 s. |
+| GET | `/executions/{id}` | Run detail | Execution plus its `node_runs`. |
+| GET | `/executions/{id}/stream` | Live run SSE | `text/event-stream` pushing `execution` snapshots until terminal state. |
 | POST | `/executions/{id}/cancel` | Cancel | Only while `queued` or `running`. |
 | POST | `/executions/{id}/replay` | Replay | Re-queues a run using the execution's frozen snapshot and trigger payload (`202`). |
 | POST | `/hooks/{token}` (any method) | Webhook trigger | No auth, token is the secret. `202 { execution_id }` for `on_received`, or waits and returns workflow response for `last_node` / `response_node`. 1 MB body limit (`413`). Optional `Idempotency-Key`. |

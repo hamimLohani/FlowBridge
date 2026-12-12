@@ -5,7 +5,9 @@ import asyncio
 import json
 import logging
 import os
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping
@@ -52,6 +54,7 @@ class WorkflowRunResult:
     node_results: dict[str, NodeResult] = field(default_factory=dict)
     attempts: dict[str, int] = field(default_factory=dict)
     attempt_results: dict[str, list[NodeResult]] = field(default_factory=dict)
+    node_durations: dict[str, int] = field(default_factory=dict)
     webhook_response: dict[str, Any] | None = None
 
 
@@ -92,6 +95,9 @@ class WorkflowEngine:
         user_id: str = "local",
         credentials: CredentialStore | None = None,
         should_cancel: Callable[[], bool] | None = None,
+        stop_after_node_id: str | None = None,
+        initial_outputs: Mapping[str, Mapping[str, Envelope]] | None = None,
+        use_pinned_data: bool = False,
     ) -> WorkflowRunResult:
         parsed = _parse_input(workflow)
         trigger_node = next(
@@ -102,6 +108,12 @@ class WorkflowEngine:
         credential_store = credentials if credentials is not None else _UnavailableCredentials()
         node_by_id = {node.id: node for node in parsed.nodes}
         order = topological_order(parsed)
+        target_subgraph: set[str] | None = None
+        if stop_after_node_id is not None:
+            if stop_after_node_id not in node_by_id:
+                raise ValueError(f"unknown target node '{stop_after_node_id}'")
+            target_subgraph = _ancestor_subgraph(parsed.edges, stop_after_node_id)
+
         result = WorkflowRunResult(status=ExecutionStatus.SUCCESS)
 
         for node_id in order:
@@ -112,6 +124,10 @@ class WorkflowEngine:
                         result.node_statuses[remaining_id] = NodeRunStatus.SKIPPED
                 break
 
+            if target_subgraph is not None and node_id not in target_subgraph:
+                result.node_statuses[node_id] = NodeRunStatus.SKIPPED
+                continue
+
             node = node_by_id[node_id]
             incoming = _input_for_node(node, parsed.edges, result.outputs, payload)
             result.node_inputs[node_id] = incoming
@@ -119,6 +135,40 @@ class WorkflowEngine:
                 result.node_statuses[node_id] = NodeRunStatus.SKIPPED
                 continue
 
+            if (
+                initial_outputs is not None
+                and node_id != stop_after_node_id
+                and node_id in initial_outputs
+            ):
+                cached_handles = {
+                    handle: env
+                    for handle, env in initial_outputs[node_id].items()
+                    if handle in NODE_TYPE_SPECS[node.type].outputs
+                }
+                if cached_handles:
+                    cached_res = NodeResult.ok(**cached_handles)
+                    result.outputs[node_id] = cached_handles
+                    result.node_results[node_id] = cached_res
+                    result.attempt_results[node_id] = [cached_res]
+                    result.attempts[node_id] = 1
+                    result.node_statuses[node_id] = NodeRunStatus.SUCCESS
+                    result.node_durations[node_id] = 0
+                    continue
+
+            if use_pinned_data and node.pinned_data is not None:
+                default_handle = NODE_TYPE_SPECS[node.type].outputs[0]
+                pinned_env = Envelope.of(*(dict(item) for item in node.pinned_data), node_id=node.id)
+                pinned_outputs = _truncate_outputs({default_handle: pinned_env}, self._max_output_bytes)
+                pinned_res = NodeResult.ok(**pinned_outputs)
+                result.outputs[node_id] = pinned_outputs
+                result.node_results[node_id] = pinned_res
+                result.attempt_results[node_id] = [pinned_res]
+                result.attempts[node_id] = 1
+                result.node_statuses[node_id] = NodeRunStatus.SUCCESS
+                result.node_durations[node_id] = 0
+                continue
+
+            started = time.monotonic()
             try:
                 node_result, attempts, attempt_results = await self._execute_node(
                     node,
@@ -134,6 +184,7 @@ class WorkflowEngine:
             except NodeFailure as failure:
                 node_result, attempts = failure.to_result(), 1
                 attempt_results = [node_result]
+            result.node_durations[node_id] = max(0, int((time.monotonic() - started) * 1000))
 
             result.attempts[node_id] = attempts
             result.attempt_results[node_id] = attempt_results
@@ -377,6 +428,21 @@ def _combine_attempt_histories(histories: list[list[NodeResult]]) -> list[NodeRe
             )
         )
     return combined
+
+
+def _ancestor_subgraph(edges: list[Edge], target_node_id: str) -> set[str]:
+    parents: dict[str, list[str]] = {}
+    for edge in edges:
+        parents.setdefault(edge.target, []).append(edge.source)
+    needed = {target_node_id}
+    queue = deque([target_node_id])
+    while queue:
+        cur = queue.popleft()
+        for parent_id in parents.get(cur, ()):
+            if parent_id not in needed:
+                needed.add(parent_id)
+                queue.append(parent_id)
+    return needed
 
 
 def _parse_input(workflow: Workflow | dict[str, Any]) -> Workflow:

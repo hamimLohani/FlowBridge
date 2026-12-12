@@ -89,7 +89,10 @@ def run_execution(execution_id: str, user_id: str) -> dict[str, str]:
         user_id = str(execution.user_id)
         db.commit()
 
+    _notify_execution_finished(execution_id)
+
     webhook_response = None
+    node_durations: dict[str, int] = {}
     try:
         workflow = parse_workflow(definition)
         run_timeout = max(1, int(os.getenv("FLOWBRIDGE_RUN_TIMEOUT_SECONDS", "3600")))
@@ -110,6 +113,7 @@ def run_execution(execution_id: str, user_id: str) -> dict[str, str]:
         attempt_results = run_result.attempt_results
         node_inputs = run_result.node_inputs
         node_statuses = run_result.node_statuses
+        node_durations = run_result.node_durations
         webhook_response = run_result.webhook_response
     except asyncio.TimeoutError:
         logger.error("Execution %s exceeded its %ss run timeout", execution_id, run_timeout)
@@ -208,6 +212,11 @@ def run_execution(execution_id: str, user_id: str) -> dict[str, str]:
                         error=(
                             node_result.error.model_dump(mode="json")
                             if node_result.error is not None
+                            else None
+                        ),
+                        duration_ms=(
+                            node_durations.get(node.id)
+                            if attempt == len(node_attempts)
                             else None
                         ),
                     )

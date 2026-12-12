@@ -14,7 +14,7 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -23,6 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.contracts import (
+    Envelope,
     NODE_TYPE_SPECS,
     NodeType,
     TriggerPayload,
@@ -33,6 +34,7 @@ from app.contracts import (
     node_catalog,
     parse_workflow,
 )
+from app.engine import WorkflowEngine
 from app.database import (
     CredentialRecord,
     ExecutionRecord,
@@ -66,6 +68,15 @@ api = APIRouter(prefix="/api")
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     data: dict[str, Any] | None = None
+
+
+class TestStepRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    definition: dict[str, Any]
+    node_id: str
+    trigger_data: dict[str, Any] | None = None
+    cached_outputs: dict[str, dict[str, Any]] | None = None
+    use_pinned_data: bool = True
 
 
 class ActiveRequest(BaseModel):
@@ -736,6 +747,83 @@ def run_workflow(
     return {"execution_id": str(execution.id)}
 
 
+@api.post("/workflows/test-step", tags=["executions"])
+async def test_workflow_step(
+    payload: TestStepRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    workflow = parse_workflow(payload.definition)
+    node_ids = {node.id for node in workflow.nodes}
+    if payload.node_id not in node_ids:
+        raise WorkflowValidationError(
+            [ValidationIssue("UNKNOWN_NODE", f"node '{payload.node_id}' does not exist", node_id=payload.node_id)]
+        )
+    _validate_workflow_references(workflow, db, user.id)
+
+    trigger_node = next(node for node in workflow.nodes if NODE_TYPE_SPECS[node.type].is_trigger)
+    if payload.trigger_data is not None:
+        if trigger_node.type == NodeType.MANUAL_TRIGGER:
+            trig_type = TriggerType.MANUAL
+        elif trigger_node.type == NodeType.SCHEDULE:
+            trig_type = TriggerType.SCHEDULE
+        else:
+            trig_type = TriggerType.WEBHOOK
+        trigger_payload: TriggerPayload | None = TriggerPayload(type=trig_type, data=payload.trigger_data)
+    else:
+        trigger_payload = None
+
+    initial_outputs: dict[str, dict[str, Envelope]] | None = None
+    if payload.cached_outputs:
+        initial_outputs = {}
+        for nid, handles in payload.cached_outputs.items():
+            if nid == payload.node_id or nid not in node_ids or not isinstance(handles, dict):
+                continue
+            parsed_handles: dict[str, Envelope] = {}
+            for handle, raw_env in handles.items():
+                try:
+                    parsed_handles[handle] = Envelope.model_validate(raw_env)
+                except Exception:
+                    continue
+            if parsed_handles:
+                initial_outputs[nid] = parsed_handles
+
+    try:
+        run_result = await asyncio.wait_for(
+            WorkflowEngine().run(
+                workflow,
+                trigger_payload,
+                execution_id=f"test-{secrets.token_hex(6)}",
+                workflow_id="draft",
+                user_id=str(user.id),
+                credentials=DatabaseCredentialStore(str(user.id)),
+                stop_after_node_id=payload.node_id,
+                initial_outputs=initial_outputs,
+                use_pinned_data=payload.use_pinned_data,
+            ),
+            timeout=60,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="step test timed out after 60s") from None
+
+    return {
+        "status": run_result.status.value,
+        "target_node_id": payload.node_id,
+        "node_statuses": {nid: status.value for nid, status in run_result.node_statuses.items()},
+        "node_inputs": {nid: env.model_dump(mode="json") for nid, env in run_result.node_inputs.items()},
+        "node_outputs": {
+            nid: {handle: env.model_dump(mode="json") for handle, env in handles.items()}
+            for nid, handles in run_result.outputs.items()
+        },
+        "node_errors": {
+            nid: res.error.model_dump(mode="json")
+            for nid, res in run_result.node_results.items()
+            if res.status == "failed" and res.error is not None
+        },
+        "node_durations": dict(run_result.node_durations),
+    }
+
+
 def _enqueue_execution(db: Session, execution: ExecutionRecord, user_id: UUID) -> None:
     try:
         task = celery_app.send_task("app.worker.run_execution", args=[str(execution.id), str(user_id)])
@@ -1190,6 +1278,97 @@ def get_execution(
     result = _public_execution(execution)
     result["node_runs"] = [_public_node_run(node_run) for node_run in node_runs]
     return result
+
+
+def _load_execution_snapshot(db: Session, execution_id: UUID, user_id: UUID) -> dict[str, Any] | None:
+    expire = getattr(db, "expire_all", None)
+    if callable(expire):
+        expire()
+    execution = db.scalar(
+        select(ExecutionRecord).where(
+            ExecutionRecord.id == execution_id,
+            ExecutionRecord.user_id == user_id,
+        )
+    )
+    if execution is None:
+        return None
+    node_runs = db.scalars(
+        select(NodeRunRecord)
+        .join(ExecutionRecord, NodeRunRecord.execution_id == ExecutionRecord.id)
+        .where(
+            NodeRunRecord.execution_id == execution.id,
+            ExecutionRecord.user_id == user_id,
+        )
+        .order_by(NodeRunRecord.node_id, NodeRunRecord.attempt)
+    ).all()
+    snapshot = _public_execution(execution)
+    snapshot["node_runs"] = [_public_node_run(node_run) for node_run in node_runs]
+    return snapshot
+
+
+@api.get("/executions/{execution_id}/stream", tags=["executions"])
+async def stream_execution(
+    execution_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    initial = _load_execution_snapshot(db, execution_id, user.id)
+    if initial is None:
+        raise HTTPException(status_code=404, detail="execution not found")
+
+    async def event_generator():
+        terminal_statuses = {"success", "failed", "cancelled"}
+        last_payload = ""
+        pubsub = None
+        redis_client = None
+        try:
+            import redis.asyncio as aioredis
+
+            redis_client = aioredis.from_url(REDIS_URL, socket_connect_timeout=1)
+            pubsub = redis_client.pubsub()
+            await pubsub.subscribe(f"flowbridge:exec:{execution_id}")
+        except Exception:
+            pubsub = None
+            redis_client = None
+
+        deadline = time.monotonic() + 300.0
+        try:
+            current_snapshot: dict[str, Any] | None = initial
+            while current_snapshot is not None:
+                encoded = json.dumps(current_snapshot)
+                if encoded != last_payload:
+                    last_payload = encoded
+                    yield f"event: execution\ndata: {encoded}\n\n"
+                if current_snapshot["status"] in terminal_statuses or time.monotonic() >= deadline:
+                    break
+                if pubsub is not None:
+                    try:
+                        await asyncio.wait_for(
+                            pubsub.get_message(ignore_subscribe_messages=True, timeout=0.5),
+                            timeout=0.55,
+                        )
+                    except Exception:
+                        await asyncio.sleep(0.5)
+                else:
+                    await asyncio.sleep(0.5)
+                current_snapshot = _load_execution_snapshot(db, execution_id, user.id)
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.aclose()
+                except Exception:
+                    pass
+            if redis_client is not None:
+                try:
+                    await redis_client.aclose()
+                except Exception:
+                    pass
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @api.post("/executions/{execution_id}/cancel", tags=["executions"])

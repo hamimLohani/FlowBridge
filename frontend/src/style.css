@@ -1283,6 +1283,148 @@ p {
   color: #be123c;
 }
 
+.flow-node.status-success {
+  border-color: #10b981;
+  box-shadow: 0 0 0 2px rgb(16 185 129 / 14%), 0 7px 19px rgb(34 45 77 / 8%);
+}
+
+.flow-node.status-failed {
+  border-color: #e11d48;
+  box-shadow: 0 0 0 2px rgb(225 29 72 / 14%), 0 7px 19px rgb(34 45 77 / 8%);
+}
+
+.flow-node.status-running {
+  border-color: #6366f1;
+  box-shadow: 0 0 0 3px rgb(99 102 241 / 18%), 0 7px 19px rgb(34 45 77 / 8%);
+}
+
+.flow-node.status-skipped {
+  opacity: 0.62;
+}
+
+.node-run-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.node-run-badge.success { color: #10b981; }
+.node-run-badge.failed { color: #e11d48; }
+.node-run-badge.running { color: #6366f1; }
+.node-run-badge.skipped { color: #94a3b8; }
+
+.pinned-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inspector-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 16px;
+  border-bottom: 1px solid #eff0f4;
+  background: #fafbfe;
+}
+
+.inspector-tab {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.inspector-tab.active {
+  border-color: #e2e6ee;
+  background: #fff;
+  color: #303b56;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 6%);
+}
+
+.schema-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.schema-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #e7e9ef;
+  border-radius: 8px;
+  background: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+}
+
+.schema-field-row:hover {
+  border-color: #8d78e9;
+  background: #f5f3ff;
+}
+
+.schema-field-row code {
+  color: #5b45c7;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.schema-field-row small {
+  overflow: hidden;
+  max-width: 120px;
+  color: #64748b;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.io-json-box {
+  overflow: auto;
+  max-height: 320px;
+  padding: 10px;
+  border: 1px solid #e7e9ef;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pin-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .flow-node-top {
   display: flex;
   align-items: center;

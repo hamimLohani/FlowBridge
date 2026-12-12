@@ -22,7 +22,8 @@ Stored in `workflows.definition` and copied to `executions.definition_snapshot` 
       "position": { "x": 480, "y": 160 },  // canvas only, ignored by the engine
       "retry": { "max_attempts": 1, "backoff_seconds": 2, "backoff_multiplier": 2 },
       "timeout_seconds": 30,
-      "on_error": "stop"                   // "stop" | "continue"
+      "on_error": "stop",                  // "stop" | "continue"
+      "pinned_data": null                  // optional list of mock output objects for editor tests
     }
   ],
   "edges": [

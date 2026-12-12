@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addEdge,
   Background,
@@ -24,6 +24,7 @@ import {
   ListTree,
   LoaderCircle,
   Mail,
+  Pin,
   Play,
   Plus,
   PlugZap,
@@ -105,6 +106,7 @@ function toFlowNodes(definition, catalog) {
         retry: node.retry ?? { max_attempts: 1, backoff_seconds: 2, backoff_multiplier: 2 },
         timeoutSeconds: node.timeout_seconds ?? 30,
         onError: node.on_error ?? "stop",
+        pinnedData: Array.isArray(node.pinned_data) ? node.pinned_data : null,
         category: spec?.category ?? "action",
         spec,
       },
@@ -160,6 +162,7 @@ function toDefinition(name, description, nodes, edges) {
       retry: node.data.retry,
       timeout_seconds: node.data.timeoutSeconds,
       on_error: node.data.onError,
+      ...(Array.isArray(node.data.pinnedData) ? { pinned_data: node.data.pinnedData } : {}),
     })),
     edges: edges.map((edge) => ({
       id: edge.id,
@@ -325,7 +328,46 @@ function SchemaArgumentField({ name, schema = {}, value, onChange }) {
   return <label className="field"><span>{label}</span>{schema.format === "textarea" || schema.description?.length > 100 ? <textarea rows={3} value={value ?? ""} onChange={(event) => onChange(event.target.value)} /> : <input type="text" value={value ?? ""} onChange={(event) => onChange(event.target.value)} />}{schema.description && <small>{schema.description}</small>}</label>;
 }
 
-function NodeInspector({ node, onUpdate, onDelete, invalidFields, onValidityChange, credentials, onManageCredentials, mcpServers, onManageMcpServers, onCopyExpression }) {
+function flattenSchemaFields(value, prefix = "item", out = [], depth = 0) {
+  if (depth > 4 || value === null || value === undefined || typeof value !== "object") {
+    return out;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 0) {
+      out.push({ path: `${prefix}[0]`, sample: value[0] });
+      flattenSchemaFields(value[0], `${prefix}[0]`, out, depth + 1);
+    }
+    return out;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(key)) continue;
+    const nextPath = `${prefix}.${key}`;
+    out.push({ path: nextPath, sample: child });
+    if (child && typeof child === "object") {
+      flattenSchemaFields(child, nextPath, out, depth + 1);
+    }
+  }
+  return out;
+}
+
+function NodeInspector({
+  node,
+  onUpdate,
+  onDelete,
+  invalidFields,
+  onValidityChange,
+  credentials,
+  onManageCredentials,
+  mcpServers,
+  onManageMcpServers,
+  onCopyExpression,
+  onTestStep,
+  testingStep,
+  nodeInput,
+  nodeOutput,
+  nodeError,
+  nodeDuration,
+}) {
   const spec = node.data.spec;
   const properties = spec?.params_schema?.properties ?? {};
   const selectedServer = mcpServers.find((server) => server.id === node.data.params.server_id);
@@ -333,17 +375,188 @@ function NodeInspector({ node, onUpdate, onDelete, invalidFields, onValidityChan
   const toolProperties = selectedTool?.input_schema?.properties ?? {};
   const hasToolProperties = Object.keys(toolProperties).length > 0;
   const [rawArgsMode, setRawArgsMode] = useState(false);
+  const [tab, setTab] = useState("params");
+  const [inputMode, setInputMode] = useState("schema");
+  const [pinDraft, setPinDraft] = useState("");
+  const [pinError, setPinError] = useState("");
+  const lastFocusedRef = useRef(null);
   const showRawArgs = !hasToolProperties || rawArgsMode;
+
+  useEffect(() => {
+    setPinDraft(
+      Array.isArray(node.data.pinnedData)
+        ? JSON.stringify(node.data.pinnedData, null, 2)
+        : "",
+    );
+    setPinError("");
+  }, [node.id, node.data.pinnedData]);
+
+  function handleExpressionPick(expr) {
+    const target = lastFocusedRef.current;
+    if (target && target.isConnected && !target.readOnly && !target.disabled && ["text", "textarea", "search", "url"].includes(target.type)) {
+      const start = target.selectionStart ?? target.value.length;
+      const end = target.selectionEnd ?? target.value.length;
+      const next = `${target.value.slice(0, start)}${expr}${target.value.slice(end)}`;
+      const proto = target.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) {
+        setter.call(target, next);
+        target.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    onCopyExpression(expr);
+  }
+
+  const inputItems = nodeInput?.items ?? [];
+  const schemaFields = useMemo(
+    () => (inputItems.length > 0 ? flattenSchemaFields(inputItems[0].data, "item") : []),
+    [inputItems],
+  );
+  const outputEntries = Object.entries(nodeOutput ?? {});
+  const firstHandleItems = outputEntries[0]?.[1]?.items ?? [];
+
+  function pinCurrentOutput() {
+    const items = firstHandleItems.map((entry) => entry.data);
+    onUpdate({ pinnedData: items });
+  }
+
+  function applyPinDraft() {
+    try {
+      const parsed = JSON.parse(pinDraft);
+      if (!Array.isArray(parsed) || parsed.some((entry) => entry === null || Array.isArray(entry) || typeof entry !== "object")) {
+        throw new Error("Pinned data must be a JSON array of objects.");
+      }
+      setPinError("");
+      onUpdate({ pinnedData: parsed });
+    } catch (err) {
+      setPinError(err instanceof SyntaxError ? "Enter valid JSON." : err.message);
+    }
+  }
+
   return (
-    <aside className="inspector">
+    <aside
+      className="inspector"
+      onFocusCapture={(event) => {
+        const el = event.target;
+        if (el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && ["text", "url", "search"].includes(el.type)))) {
+          lastFocusedRef.current = el;
+        }
+      }}
+    >
       <div className="inspector-header">
         <div>
           <span className="panel-kicker">NODE SETTINGS</span>
           <h2>Configure node</h2>
         </div>
-        <button className="icon-button" aria-label="Close settings" onClick={() => onUpdate(null)}><X size={17} /></button>
+        <div className="inspector-actions">
+          <button
+            type="button"
+            className="button secondary compact"
+            onClick={() => onTestStep(node.id, () => setTab("output"))}
+            disabled={testingStep}
+            title="Execute up to this node"
+          >
+            {testingStep ? <LoaderCircle className="spin" size={13} /> : <Play size={12} fill="currentColor" />}
+            <span>{testingStep ? "Testing…" : "Test step"}</span>
+          </button>
+          <button className="icon-button" aria-label="Close settings" onClick={() => onUpdate(null)}><X size={17} /></button>
+        </div>
+      </div>
+      <div className="inspector-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === "params"} className={`inspector-tab ${tab === "params" ? "active" : ""}`} onClick={() => setTab("params")}>Parameters</button>
+        <button type="button" role="tab" aria-selected={tab === "input"} className={`inspector-tab ${tab === "input" ? "active" : ""}`} onClick={() => setTab("input")}>Input ({inputItems.length})</button>
+        <button type="button" role="tab" aria-selected={tab === "output"} className={`inspector-tab ${tab === "output" ? "active" : ""}`} onClick={() => setTab("output")}>
+          Output{Array.isArray(node.data.pinnedData) ? " · Pinned" : ""}
+        </button>
       </div>
       <div className="inspector-body">
+        {tab === "input" && (
+          <div>
+            <div className="pin-toolbar">
+              <span className="panel-kicker">UPSTREAM DATA</span>
+              <button type="button" className="text-toggle" onClick={() => setInputMode((m) => m === "schema" ? "json" : "schema")}>
+                {inputMode === "schema" ? "Raw JSON" : "Schema view"}
+              </button>
+            </div>
+            {inputItems.length === 0 ? (
+              <p className="muted-copy">No input captured yet. Run <strong>Test step</strong> on this node or an upstream node.</p>
+            ) : inputMode === "schema" ? (
+              <div className="schema-field-list">
+                {schemaFields.length === 0 ? (
+                  <p className="muted-copy">First item is empty.</p>
+                ) : (
+                  schemaFields.map((field) => (
+                    <button
+                      key={field.path}
+                      type="button"
+                      className="schema-field-row"
+                      onClick={() => handleExpressionPick(`{{ ${field.path} }}`)}
+                      title="Click to insert or copy expression"
+                    >
+                      <code>{`{{ ${field.path} }}`}</code>
+                      <small>{typeof field.sample === "object" ? JSON.stringify(field.sample) : String(field.sample)}</small>
+                    </button>
+                  ))
+                )}
+              </div>
+            ) : (
+              <pre className="io-json-box">{JSON.stringify(inputItems.map((i) => i.data), null, 2)}</pre>
+            )}
+          </div>
+        )}
+        {tab === "output" && (
+          <div>
+            <div className="pin-toolbar">
+              <span className="panel-kicker">
+                OUTPUT {nodeDuration != null ? `· ${nodeDuration} ms` : ""}
+              </span>
+              <div className="inspector-actions">
+                {firstHandleItems.length > 0 && !Array.isArray(node.data.pinnedData) && (
+                  <button type="button" className="button secondary compact" onClick={pinCurrentOutput}>
+                    <Pin size={12} /> <span>Pin output</span>
+                  </button>
+                )}
+                {Array.isArray(node.data.pinnedData) ? (
+                  <button type="button" className="danger-quiet" onClick={() => onUpdate({ pinnedData: null })}>Unpin</button>
+                ) : (
+                  <button type="button" className="text-toggle" onClick={() => onUpdate({ pinnedData: [{ sample: true }] })}>Pin JSON</button>
+                )}
+              </div>
+            </div>
+            {Array.isArray(node.data.pinnedData) && (
+              <div style={{ marginBottom: 12 }}>
+                <label className="field">
+                  <span>Pinned items (JSON array)</span>
+                  <textarea
+                    className="code-input"
+                    rows={5}
+                    spellCheck="false"
+                    value={pinDraft}
+                    onChange={(event) => setPinDraft(event.target.value)}
+                  />
+                  {pinError && <small className="field-error">{pinError}</small>}
+                </label>
+                <button type="button" className="button secondary compact" onClick={applyPinDraft}>Apply pinned data</button>
+              </div>
+            )}
+            {nodeError && (
+              <div className="node-error" style={{ marginBottom: 10 }}>
+                <div><strong>{nodeError.code}</strong><p>{nodeError.message}</p></div>
+              </div>
+            )}
+            {outputEntries.length === 0 ? (
+              <p className="muted-copy">No output recorded yet. Click <strong>Test step</strong> to execute up to this node.</p>
+            ) : (
+              outputEntries.map(([handle, env]) => (
+                <div key={handle} style={{ marginBottom: 10 }}>
+                  <div className="output-label"><span>HANDLE: {handle}</span><span>{(env.items ?? []).length} items</span></div>
+                  <pre className="io-json-box">{JSON.stringify((env.items ?? []).map((i) => i.data), null, 2)}</pre>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+        {tab === "params" && <>
         <div className="node-type-chip">
           <span className={`category-dot ${node.data.category}`} />
           {spec?.label ?? node.data.nodeType}
@@ -425,10 +638,10 @@ function NodeInspector({ node, onUpdate, onDelete, invalidFields, onValidityChan
         {Object.keys(properties).length === 0 && <p className="muted-copy">This node has no configurable parameters.</p>}
         {node.data.category !== "trigger" && (
           <div className="expression-helper">
-            <span className="expression-helper-label">Expressions (click to copy)</span>
+            <span className="expression-helper-label">Expressions (click to insert / copy)</span>
             <div className="expression-chips">
               {["{{ item }}", "{{ trigger }}", "{{ execution.id }}"].map((expr) => (
-                <button key={expr} type="button" className="expression-chip" onClick={() => onCopyExpression(expr)}>
+                <button key={expr} type="button" className="expression-chip" onClick={() => handleExpressionPick(expr)}>
                   {expr}
                 </button>
               ))}
@@ -464,6 +677,7 @@ function NodeInspector({ node, onUpdate, onDelete, invalidFields, onValidityChan
           />
         </label>
         {invalidFields.length > 0 && <p className="inline-error">Fix invalid JSON fields before saving.</p>}
+        </>}
       </div>
       <div className="inspector-footer">
         <button className="danger-quiet" onClick={onDelete}><Trash2 size={15} /> Delete node</button>
@@ -512,6 +726,16 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
   const [historyDialog, setHistoryDialog] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyItems, setHistoryItems] = useState([]);
+  const [testingStep, setTestingStep] = useState(false);
+  const [canvasRunning, setCanvasRunning] = useState(false);
+  const [canvasRun, setCanvasRun] = useState({
+    statuses: {},
+    inputs: {},
+    outputs: {},
+    errors: {},
+    durations: {},
+  });
+  const streamRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -544,6 +768,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
         }
         setDirty(false);
         setSelectedId(null);
+        setCanvasRun({ statuses: {}, inputs: {}, outputs: {}, errors: {}, durations: {} });
       } catch (error) {
         if (active) setNotice({ kind: "error", text: getErrorMessage(error) });
       } finally {
@@ -570,8 +795,54 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [dirty]);
 
+  useEffect(() => () => {
+    if (streamRef.current) {
+      streamRef.current.close();
+      streamRef.current = null;
+    }
+  }, []);
+
   const selectedNode = nodes.find((node) => node.id === selectedId) ?? null;
   const invalidFields = Object.keys(jsonValidity).filter((key) => jsonValidity[key]);
+
+  const displayNodes = useMemo(
+    () => nodes.map((node) => ({
+      ...node,
+      data: {
+        ...node.data,
+        runStatus: canvasRun.statuses[node.id] ?? null,
+        runDurationMs: canvasRun.durations[node.id] ?? null,
+      },
+    })),
+    [nodes, canvasRun],
+  );
+
+  const displayEdges = useMemo(
+    () => edges.map((edge) => {
+      const sourceHandle = edge.sourceHandle ?? "main";
+      const outEnv = canvasRun.outputs[edge.source]?.[sourceHandle];
+      if (outEnv) {
+        const count = (outEnv.items ?? []).length;
+        return {
+          ...edge,
+          label: `${count} ${count === 1 ? "item" : "items"}`,
+          style: { stroke: "#10b981", strokeWidth: 2 },
+          animated: true,
+        };
+      }
+      const srcStatus = canvasRun.statuses[edge.source];
+      if (srcStatus === "success" || srcStatus === "skipped" || srcStatus === "failed") {
+        return {
+          ...edge,
+          label: undefined,
+          style: { stroke: "#cbd5e1", opacity: 0.45 },
+          animated: false,
+        };
+      }
+      return edge;
+    }),
+    [edges, canvasRun],
+  );
   const groups = useMemo(() => {
     const order = ["trigger", "logic", "action", "integration"];
     return order.map((category) => ({
@@ -623,6 +894,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
         retry: { max_attempts: 1, backoff_seconds: 2, backoff_multiplier: 2 },
         timeoutSeconds: 30,
         onError: "stop",
+        pinnedData: null,
         category: spec.category,
         spec,
       },
@@ -703,6 +975,107 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
       if (workflowId === "new") onWorkflowSaved(saved.id);
     } catch {
       // The validation or API message is already visible in the editor.
+    }
+  }
+
+  async function testStep(nodeId, onDone) {
+    if (invalidFields.length > 0) {
+      setNotice({ kind: "error", text: "Fix invalid JSON fields before testing." });
+      return;
+    }
+    setTestingStep(true);
+    try {
+      const definition = toDefinition(name, description, nodes, edges);
+      const result = await apiRequest("/workflows/test-step", {
+        method: "POST",
+        body: {
+          definition,
+          node_id: nodeId,
+          cached_outputs: canvasRun.outputs,
+          use_pinned_data: true,
+        },
+      });
+      setCanvasRun((current) => ({
+        statuses: { ...current.statuses, ...result.node_statuses },
+        inputs: { ...current.inputs, ...result.node_inputs },
+        outputs: { ...current.outputs, ...result.node_outputs },
+        errors: { ...current.errors, ...result.node_errors },
+        durations: { ...current.durations, ...result.node_durations },
+      }));
+      if (result.node_errors?.[nodeId]) {
+        setNotice({ kind: "error", text: result.node_errors[nodeId].message });
+      } else {
+        setNotice({ kind: "success", text: `Step tested (${result.node_durations?.[nodeId] ?? 0} ms)` });
+      }
+      if (onDone) onDone();
+    } catch (error) {
+      applyValidationErrors(error);
+      setNotice({ kind: "error", text: getErrorMessage(error) });
+    } finally {
+      setTestingStep(false);
+    }
+  }
+
+  async function runOnCanvas() {
+    if (streamRef.current) {
+      streamRef.current.close();
+      streamRef.current = null;
+    }
+    setCanvasRunning(true);
+    setCanvasRun({
+      statuses: Object.fromEntries(nodes.map((n) => [n.id, "running"])),
+      inputs: {},
+      outputs: {},
+      errors: {},
+      durations: {},
+    });
+    try {
+      const saved = await persistWorkflow();
+      const queued = await apiRequest(`/workflows/${saved.id}/run`, { method: "POST" });
+      const source = new EventSource(`/api/executions/${queued.execution_id}/stream`);
+      streamRef.current = source;
+
+      const applyExecutionSnapshot = (snapshot) => {
+        const statuses = {};
+        const inputs = {};
+        const outputs = {};
+        const errors = {};
+        const durations = {};
+        for (const run of snapshot.node_runs ?? []) {
+          statuses[run.node_id] = run.status;
+          if (run.input) inputs[run.node_id] = run.input;
+          if (run.output) outputs[run.node_id] = run.output;
+          if (run.error) errors[run.node_id] = run.error;
+          if (run.duration_ms != null) durations[run.node_id] = run.duration_ms;
+        }
+        setCanvasRun({ statuses, inputs, outputs, errors, durations });
+        if (["success", "failed", "cancelled"].includes(snapshot.status)) {
+          source.close();
+          streamRef.current = null;
+          setCanvasRunning(false);
+          setNotice({
+            kind: snapshot.status === "success" ? "success" : "error",
+            text: `Canvas run ${snapshot.status}`,
+          });
+        }
+      };
+
+      source.addEventListener("execution", (event) => {
+        try {
+          applyExecutionSnapshot(JSON.parse(event.data));
+        } catch {
+          // ignore malformed event chunk
+        }
+      });
+      source.onerror = () => {
+        source.close();
+        streamRef.current = null;
+        setCanvasRunning(false);
+      };
+    } catch (error) {
+      applyValidationErrors(error);
+      setCanvasRunning(false);
+      if (error.message !== notice?.text) setNotice({ kind: "error", text: getErrorMessage(error) });
     }
   }
 
@@ -909,6 +1282,10 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
             {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}
             <span>{saving ? "Saving" : "Save"}</span>
           </button>
+          <button className="button secondary save-button" onClick={runOnCanvas} disabled={canvasRunning || running || saving || invalidFields.length > 0}>
+            {canvasRunning ? <LoaderCircle className="spin" size={16} /> : <Play size={15} />}
+            <span>{canvasRunning ? "Running…" : "Test canvas"}</span>
+          </button>
           <button className="button primary run-button" onClick={runWorkflow} disabled={running || saving || invalidFields.length > 0}>
             {running ? <LoaderCircle className="spin" size={16} /> : <Play size={15} fill="currentColor" />}
             <span>{running ? "Queueing…" : "Run workflow"}</span>
@@ -983,8 +1360,8 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
           <div className="canvas-inner">
             <ReactFlow
               className="light"
-              nodes={nodes}
-              edges={edges}
+              nodes={displayNodes}
+              edges={displayEdges}
               nodeTypes={nodeTypes}
               onNodesChange={markNodeChanges}
               onEdgesChange={markEdgeChanges}
@@ -1029,6 +1406,15 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
               await navigator.clipboard.writeText(expr);
               setNotice({ kind: "success", text: `Copied ${expr}` });
             }}
+            onTestStep={testStep}
+            testingStep={testingStep}
+            nodeInput={canvasRun.inputs[selectedNode.id] ?? (() => {
+              const incomingEdge = edges.find((e) => e.target === selectedNode.id);
+              return incomingEdge ? canvasRun.outputs[incomingEdge.source]?.[incomingEdge.sourceHandle ?? "main"] ?? null : null;
+            })()}
+            nodeOutput={canvasRun.outputs[selectedNode.id] ?? null}
+            nodeError={canvasRun.errors[selectedNode.id] ?? null}
+            nodeDuration={canvasRun.durations[selectedNode.id] ?? null}
           />
         )}
       </div>

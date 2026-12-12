@@ -2,6 +2,7 @@ import { memo } from "react";
 import { Handle, Position } from "@xyflow/react";
 import {
   Braces,
+  CheckCircle2,
   Clock3,
   GitBranch,
   GitFork,
@@ -9,11 +10,15 @@ import {
   Globe2,
   Hourglass,
   ListTree,
+  LoaderCircle,
   Mail,
+  Pin,
   Play,
   PlugZap,
   Radio,
   Reply,
+  SkipForward,
+  XCircle,
 } from "lucide-react";
 
 const icons = {
@@ -57,21 +62,36 @@ function WorkflowNode({ data, selected }) {
                         ? `${data.params?.operator ?? "equals"} condition`
                         : data.spec?.description ?? "Configure this node";
   const outputs = data.spec?.outputs ?? ["main"];
+  const runStatus = data.runStatus;
+  const isPinned = Array.isArray(data.pinnedData);
 
   return (
-    <article className={`flow-node ${data.category ?? "action"} ${selected ? "selected" : ""} ${data.validationError ? "has-error" : ""}`}>
+    <article className={`flow-node ${data.category ?? "action"} ${selected ? "selected" : ""} ${data.validationError ? "has-error" : ""} ${runStatus ? `status-${runStatus}` : ""}`}>
       {data.category !== "trigger" && (
         <Handle className="flow-handle target-handle" type="target" position={Position.Left} id="main" />
       )}
       <div className="flow-node-top">
         <span className="flow-node-icon"><Icon size={15} strokeWidth={2.2} /></span>
         <span className="flow-node-type">{data.spec?.label ?? data.nodeType}</span>
-        {data.category === "trigger" && <span className="trigger-pill">START</span>}
+        {isPinned && <span className="pinned-pill" title="Pinned test data"><Pin size={10} /> PINNED</span>}
+        {runStatus && (
+          <span className={`node-run-badge ${runStatus}`} title={`Status: ${runStatus}`}>
+            {runStatus === "success" && <CheckCircle2 size={13} />}
+            {runStatus === "failed" && <XCircle size={13} />}
+            {runStatus === "running" && <LoaderCircle className="spin" size={13} />}
+            {runStatus === "skipped" && <SkipForward size={13} />}
+          </span>
+        )}
+        {!runStatus && !isPinned && data.category === "trigger" && <span className="trigger-pill">START</span>}
       </div>
       <div className="flow-node-name">{data.name || "Untitled node"}</div>
       <div className="flow-node-summary" title={data.validationError || summary}>{data.validationError || summary}</div>
       <div className="flow-node-footer">
-        <span>{outputs.length > 1 ? `${outputs.length} branches` : "1 output"}</span>
+        <span>
+          {data.runDurationMs != null
+            ? `${data.runDurationMs} ms`
+            : outputs.length > 1 ? `${outputs.length} branches` : "1 output"}
+        </span>
         {outputs.length > 1 && <span className="branch-labels">{outputs.join(" · ")}</span>}
       </div>
       {outputs.map((output, index) => (

@@ -108,6 +108,8 @@ export default function RunPage({ executionId, onBack, onOpenWorkflow, onOpenRun
   useEffect(() => {
     let active = true;
     let timer;
+    let source = null;
+
     async function poll() {
       try {
         const current = await apiRequest(`/executions/${executionId}`);
@@ -122,10 +124,39 @@ export default function RunPage({ executionId, onBack, onOpenWorkflow, onOpenRun
         timer = window.setTimeout(poll, 2000);
       }
     }
-    poll();
+
+    if (typeof window.EventSource === "function") {
+      source = new window.EventSource(`/api/executions/${executionId}/stream`);
+      source.addEventListener("execution", (event) => {
+        if (!active) return;
+        try {
+          const current = JSON.parse(event.data);
+          setExecution(current);
+          setError("");
+          setLastUpdated(new Date());
+          if (terminal.has(current.status)) {
+            source.close();
+            source = null;
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      });
+      source.onerror = () => {
+        if (source) {
+          source.close();
+          source = null;
+        }
+        if (active) poll();
+      };
+    } else {
+      poll();
+    }
+
     return () => {
       active = false;
       window.clearTimeout(timer);
+      if (source) source.close();
     };
   }, [executionId]);
 
