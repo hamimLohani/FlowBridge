@@ -98,6 +98,7 @@ class WorkflowEngine:
         stop_after_node_id: str | None = None,
         initial_outputs: Mapping[str, Mapping[str, Envelope]] | None = None,
         use_pinned_data: bool = False,
+        subworkflow_depth: int = 0,
     ) -> WorkflowRunResult:
         parsed = _parse_input(workflow)
         trigger_node = next(
@@ -180,6 +181,7 @@ class WorkflowEngine:
                     user_id,
                     credential_store,
                     should_cancel=should_cancel,
+                    subworkflow_depth=subworkflow_depth,
                 )
             except NodeFailure as failure:
                 node_result, attempts = failure.to_result(), 1
@@ -228,6 +230,7 @@ class WorkflowEngine:
         credentials: CredentialStore,
         *,
         should_cancel: Callable[[], bool] | None = None,
+        subworkflow_depth: int = 0,
     ) -> tuple[NodeResult, int, list[NodeResult]]:
         try:
             node_class = get_node_class(node.type)
@@ -247,11 +250,18 @@ class WorkflowEngine:
                 user_id,
                 credentials,
                 should_cancel=should_cancel,
+                subworkflow_depth=subworkflow_depth,
             )
 
         scope = _expression_scope(incoming, trigger, node_outputs, execution_id)
         try:
-            rendered = render_value(node.params, scope)
+            if node.type == NodeType.CODE:
+                rendered = {
+                    key: (val if key == "code" else render_value(val, scope))
+                    for key, val in node.params.items()
+                }
+            else:
+                rendered = render_value(node.params, scope)
             params = NODE_TYPE_SPECS[node.type].params_model.model_validate(rendered)
         except NodeFailure as failure:
             node_result = failure.to_result()
@@ -272,6 +282,7 @@ class WorkflowEngine:
             instance, node, incoming, params, trigger, node_outputs,
             execution_id, workflow_id, user_id, credentials,
             should_cancel=should_cancel,
+            subworkflow_depth=subworkflow_depth,
         )
 
     async def _execute_per_item(
@@ -287,6 +298,7 @@ class WorkflowEngine:
         credentials: CredentialStore,
         *,
         should_cancel: Callable[[], bool] | None = None,
+        subworkflow_depth: int = 0,
     ) -> tuple[NodeResult, int, list[NodeResult]]:
         histories: list[list[NodeResult]] = []
         for item in incoming.items:
@@ -320,6 +332,7 @@ class WorkflowEngine:
                 instance, node, single_input, params, trigger, node_outputs,
                 execution_id, workflow_id, user_id, credentials,
                 should_cancel=should_cancel,
+                subworkflow_depth=subworkflow_depth,
             )
             histories.append(item_history)
             if node_result.status == "failed":
@@ -343,6 +356,7 @@ class WorkflowEngine:
         credentials: CredentialStore,
         *,
         should_cancel: Callable[[], bool] | None = None,
+        subworkflow_depth: int = 0,
     ) -> tuple[NodeResult, int, list[NodeResult]]:
         spec = NODE_TYPE_SPECS[node.type]
         history: list[NodeResult] = []
@@ -356,6 +370,7 @@ class WorkflowEngine:
                 trigger=trigger,
                 node_outputs=node_outputs,
                 credentials=credentials,
+                subworkflow_depth=subworkflow_depth,
             )
             try:
                 node_result = await asyncio.wait_for(

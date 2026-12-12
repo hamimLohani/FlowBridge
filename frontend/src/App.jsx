@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   ChevronRight,
@@ -7,6 +7,8 @@ import {
   LogOut,
   Plus,
   Search,
+  Sparkles,
+  Upload,
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
@@ -103,6 +105,46 @@ function HomePage({ user, onCreate, onOpen, onLogout, refreshKey }) {
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [guideOpen, setGuideOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templates, setTemplates] = useState([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const importRef = useRef(null);
+
+  async function openTemplates() {
+    setTemplatesOpen(true);
+    if (templates.length > 0) return;
+    setTemplatesLoading(true);
+    try {
+      const response = await apiRequest("/templates");
+      setTemplates(response.items ?? []);
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    } finally {
+      setTemplatesLoading(false);
+    }
+  }
+
+  async function createFromDefinition(definition) {
+    try {
+      const created = await apiRequest("/workflows", { method: "POST", body: definition });
+      setTemplatesOpen(false);
+      onOpen(created.id);
+    } catch (createError) {
+      setError(getErrorMessage(createError));
+    }
+  }
+
+  async function handleImportFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      await createFromDefinition(parsed);
+    } catch (importError) {
+      setError(importError instanceof SyntaxError ? "Selected file is not valid JSON." : getErrorMessage(importError));
+    }
+  }
 
   const loadWorkflows = useCallback(async () => {
     setLoading(true);
@@ -165,7 +207,12 @@ function HomePage({ user, onCreate, onOpen, onLogout, refreshKey }) {
               <span className="eyebrow">MONDAY, YOUR WAY</span>
               <h1>Good work starts<br />with a <em>clear flow.</em></h1>
               <p>Bring your repetitive tasks together. Build once, run whenever you need.</p>
-              <button className="button primary welcome-create" onClick={onCreate}><Plus size={17} /> Create a workflow</button>
+              <div className="welcome-actions">
+                <button className="button primary welcome-create" onClick={onCreate}><Plus size={17} /> Create a workflow</button>
+                <button type="button" className="button secondary" onClick={openTemplates}><Sparkles size={16} /> Templates</button>
+                <button type="button" className="button secondary" onClick={() => importRef.current?.click()}><Upload size={16} /> Import JSON</button>
+                <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={handleImportFile} />
+              </div>
             </div>
             <div className="welcome-art" aria-hidden="true">
               <div className="art-orbit orbit-a" /><div className="art-orbit orbit-b" />
@@ -227,6 +274,38 @@ function HomePage({ user, onCreate, onOpen, onLogout, refreshKey }) {
             <div className="dialog-actions">
               <button type="button" className="button primary" onClick={() => setGuideOpen(false)}>Got it</button>
             </div>
+          </div>
+        </div>
+      )}
+      {templatesOpen && (
+        <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTemplatesOpen(false); }}>
+          <div className="dialog-card mcp-dialog" role="dialog" aria-modal="true" aria-label="Workflow templates">
+            <div className="dialog-heading">
+              <div><span className="panel-kicker">TEMPLATES</span><h2>Start from a template</h2></div>
+              <button type="button" className="icon-button" onClick={() => setTemplatesOpen(false)} aria-label="Close"><X size={17} /></button>
+            </div>
+            {templatesLoading ? (
+              <p className="muted-copy">Loading templates…</p>
+            ) : templates.length === 0 ? (
+              <p className="muted-copy">No starter templates found.</p>
+            ) : (
+              <div className="history-list">
+                {templates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="history-row"
+                    onClick={() => createFromDefinition(tpl.definition)}
+                  >
+                    <span className="history-meta" style={{ flex: 1 }}>
+                      <strong>{tpl.name}</strong>
+                      <small>{tpl.description || `${tpl.definition?.nodes?.length ?? 0} nodes`}</small>
+                    </span>
+                    <span className="history-id">Use</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

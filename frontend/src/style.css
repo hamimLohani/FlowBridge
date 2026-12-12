@@ -1417,6 +1417,13 @@ p {
   word-break: break-word;
 }
 
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 .pin-toolbar {
   display: flex;
   align-items: center;

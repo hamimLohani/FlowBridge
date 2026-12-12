@@ -18,6 +18,7 @@ Errors always look like `{ "error": { "code": "...", "message": "...", "issues":
 | POST | `/auth/logout` | End session | |
 | GET | `/me` | Current user | |
 | GET | `/node-types` | Node catalog | Same shape as `contracts/node-types.json`. |
+| GET | `/templates` | Starter templates | Curated workflow definitions from `contracts/examples/`. |
 | GET | `/workflows` | List own workflows | Pagination: `limit`, `cursor`. |
 | POST | `/workflows` | Create | Body: workflow definition. `422` with `issues` if invalid. |
 | GET | `/workflows/{id}` | Read | Returns definition, `version`, `webhook_url`. |
@@ -33,7 +34,7 @@ Errors always look like `{ "error": { "code": "...", "message": "...", "issues":
 | POST | `/executions/{id}/replay` | Replay | Re-queues a run using the execution's frozen snapshot and trigger payload (`202`). |
 | POST | `/hooks/{token}` (any method) | Webhook trigger | No auth, token is the secret. `202 { execution_id }` for `on_received`, or waits and returns workflow response for `last_node` / `response_node`. 1 MB body limit (`413`). Optional `Idempotency-Key`. |
 | POST | `/workflows/{id}/webhook-token/rotate` | New token | Old URL stops working. |
-| GET / POST / DELETE | `/credentials` | Manage credentials | Types: `smtp`, `mcp_auth`, `http_bearer`, `http_api_key`, `http_basic`, `http_header`. Responses never include secret fields. |
+| GET / POST / DELETE | `/credentials` | Manage credentials | Types: `smtp`, `mcp_auth`, `http_bearer`, `http_api_key`, `http_basic`, `http_header`, `postgres`, `llm`. Responses never include secret fields. |
 | GET / POST / DELETE | `/mcp-servers` | Manage MCP servers | POST connects and caches the tool list. Supports `streamable_http` and `sse`; optional `credential_id` references an `mcp_auth` credential. |
 | POST | `/mcp-servers/{id}/refresh` | Re-fetch tools | |
 | GET | `/mcp-servers/{id}/tools` | Cached tools | `[{name, description, input_schema}]` |

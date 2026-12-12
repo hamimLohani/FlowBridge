@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
+  Bot,
   Braces,
   CheckCircle2,
   CircleDashed,
   Clock3,
+  Code2,
+  Database,
   GitBranch,
   GitFork,
   GitMerge,
@@ -21,6 +24,7 @@ import {
   RotateCcw,
   SkipForward,
   Square,
+  Workflow,
   XCircle,
 } from "lucide-react";
 import { apiRequest, getErrorMessage } from "./api";
@@ -36,6 +40,10 @@ const nodeIcons = {
   merge: GitMerge,
   split_out: ListTree,
   wait: Hourglass,
+  code: Code2,
+  sql_query: Database,
+  ai_agent: Bot,
+  execute_workflow: Workflow,
   send_email: Mail,
   mcp_tool: PlugZap,
   respond_to_webhook: Reply,

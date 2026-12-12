@@ -1,9 +1,12 @@
 import { memo } from "react";
 import { Handle, Position } from "@xyflow/react";
 import {
+  Bot,
   Braces,
   CheckCircle2,
   Clock3,
+  Code2,
+  Database,
   GitBranch,
   GitFork,
   GitMerge,
@@ -18,6 +21,7 @@ import {
   Radio,
   Reply,
   SkipForward,
+  Workflow,
   XCircle,
 } from "lucide-react";
 
@@ -32,6 +36,10 @@ const icons = {
   merge: GitMerge,
   split_out: ListTree,
   wait: Hourglass,
+  code: Code2,
+  sql_query: Database,
+  ai_agent: Bot,
+  execute_workflow: Workflow,
   send_email: Mail,
   mcp_tool: PlugZap,
   respond_to_webhook: Reply,
@@ -56,11 +64,19 @@ function WorkflowNode({ data, selected }) {
                   ? `Split ${data.params?.field || "items"}`
                   : data.nodeType === "wait"
                     ? `Pause ${data.params?.seconds ?? 1}s`
-                    : data.nodeType === "data_processing"
-                      ? `${data.params?.operation ?? "set"} fields`
-                      : data.nodeType === "condition"
-                        ? `${data.params?.operator ?? "equals"} condition`
-                        : data.spec?.description ?? "Configure this node";
+                    : data.nodeType === "code"
+                      ? `Python · ${data.params?.mode === "run_once_for_each_item" ? "per item" : "all items"}`
+                      : data.nodeType === "sql_query"
+                        ? (data.params?.query || "SQL query")
+                        : data.nodeType === "ai_agent"
+                          ? `${data.params?.model || "gpt-4o-mini"} · ${(data.params?.server_ids ?? []).length} MCP`
+                          : data.nodeType === "execute_workflow"
+                            ? (data.params?.workflow_id ? `Sub-workflow ${String(data.params.workflow_id).slice(0, 8)}` : "Pick workflow")
+                            : data.nodeType === "data_processing"
+                              ? `${data.params?.operation ?? "set"} fields`
+                              : data.nodeType === "condition"
+                                ? `${data.params?.operator ?? "equals"} condition`
+                                : data.spec?.description ?? "Configure this node";
   const outputs = data.spec?.outputs ?? ["main"];
   const runStatus = data.runStatus;
   const isPinned = Array.isArray(data.pinnedData);

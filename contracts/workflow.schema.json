@@ -120,7 +120,11 @@
         "wait",
         "send_email",
         "mcp_tool",
-        "respond_to_webhook"
+        "respond_to_webhook",
+        "code",
+        "sql_query",
+        "ai_agent",
+        "execute_workflow"
       ],
       "title": "NodeType",
       "type": "string"

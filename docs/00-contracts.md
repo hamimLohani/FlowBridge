@@ -113,9 +113,13 @@ Codes: `VALIDATION_ERROR`, `EXPRESSION_ERROR`, `HTTP_ERROR`, `EMAIL_ERROR`, `MCP
 | `merge` | logic | main | `mode (append/combine_by_key/dedupe), key` | combined items |
 | `split_out` | logic | main | `field, include_parent, target_key` | expanded element items |
 | `wait` | logic | main | `seconds` | input items, unchanged |
+| `code` | logic | main | `mode, code` | returned dict or list of dicts |
 | `send_email` | action | main | `credential_id, to, subject, body, from_address` | `{sent, to, subject, message_id}` |
 | `mcp_tool` | integration | main | `server_id, tool_name, arguments` | `{content, structured, is_error}` |
+| `sql_query` | integration | main | `credential_id, query, parameters, max_rows` | query rows or `{row_count}` |
+| `ai_agent` | integration | main | `credential_id, model, system_prompt, prompt, server_ids, max_iterations, temperature` | `{output, model, iterations, tool_calls}` |
 | `respond_to_webhook` | action | main | `status_code, headers, body` | input items, unchanged |
+| `execute_workflow` | action | main | `workflow_id, input_data, max_depth` | last output of child workflow |
 
 `mcp_tool` is one node type for every tool. The frontend builds the arguments form from the tool's `input_schema`
 stored in `mcp_servers.tools_cache`.

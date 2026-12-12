@@ -8,8 +8,11 @@ from pydantic import BaseModel
 
 from .models import NodeType
 from .params import (
+    AiAgentParams,
+    CodeParams,
     ConditionParams,
     DataProcessingParams,
+    ExecuteWorkflowParams,
     HttpRequestParams,
     ManualTriggerParams,
     McpToolParams,
@@ -18,6 +21,7 @@ from .params import (
     ScheduleParams,
     SendEmailParams,
     SplitOutParams,
+    SqlQueryParams,
     SwitchParams,
     WaitParams,
     WebhookParams,
@@ -53,9 +57,13 @@ NODE_TYPE_SPECS: dict[NodeType, NodeTypeSpec] = {
         NodeTypeSpec(NodeType.MERGE, "Merge", "Combine items from incoming branches.", "logic", ("main",), MergeParams),
         NodeTypeSpec(NodeType.SPLIT_OUT, "Split Out", "Expand an array field into individual items.", "logic", ("main",), SplitOutParams),
         NodeTypeSpec(NodeType.WAIT, "Wait", "Pause execution before forwarding items.", "logic", ("main",), WaitParams),
+        NodeTypeSpec(NodeType.CODE, "Code", "Transform items with sandboxed Python.", "logic", ("main",), CodeParams),
         NodeTypeSpec(NodeType.SEND_EMAIL, "Send Email", "Send an email over SMTP.", "action", ("main",), SendEmailParams),
         NodeTypeSpec(NodeType.MCP_TOOL, "MCP Tool", "Call a tool on a connected MCP server.", "integration", ("main",), McpToolParams),
+        NodeTypeSpec(NodeType.SQL_QUERY, "Postgres Query", "Run a parameterized PostgreSQL query.", "integration", ("main",), SqlQueryParams),
+        NodeTypeSpec(NodeType.AI_AGENT, "AI Agent", "Run an LLM with connected MCP tools.", "integration", ("main",), AiAgentParams),
         NodeTypeSpec(NodeType.RESPOND_TO_WEBHOOK, "Respond to Webhook", "Send a custom HTTP response back to the caller.", "action", ("main",), RespondToWebhookParams),
+        NodeTypeSpec(NodeType.EXECUTE_WORKFLOW, "Execute Workflow", "Invoke another saved workflow.", "action", ("main",), ExecuteWorkflowParams),
     )
 }
 

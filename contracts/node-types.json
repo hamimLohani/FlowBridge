@@ -429,6 +429,38 @@
     "type": "wait"
   },
   {
+    "category": "logic",
+    "description": "Transform items with sandboxed Python.",
+    "is_trigger": false,
+    "label": "Code",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "default": "return items",
+          "description": "Sandboxed Python function body with access to items, item, and trigger.",
+          "title": "Code",
+          "type": "string"
+        },
+        "mode": {
+          "default": "run_once_for_all_items",
+          "enum": [
+            "run_once_for_all_items",
+            "run_once_for_each_item"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "title": "CodeParams",
+      "type": "object"
+    },
+    "type": "code"
+  },
+  {
     "category": "action",
     "description": "Send an email over SMTP.",
     "is_trigger": false,
@@ -517,6 +549,114 @@
     "type": "mcp_tool"
   },
   {
+    "category": "integration",
+    "description": "Run a parameterized PostgreSQL query.",
+    "is_trigger": false,
+    "label": "Postgres Query",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "description": "Saved Postgres credential.",
+          "title": "Credential Id",
+          "type": "string"
+        },
+        "max_rows": {
+          "default": 500,
+          "maximum": 5000,
+          "minimum": 1,
+          "title": "Max Rows",
+          "type": "integer"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "description": "Named parameter values bound safely to %(name)s.",
+          "title": "Parameters",
+          "type": "object"
+        },
+        "query": {
+          "description": "SQL statement using %(name)s parameter placeholders.",
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential_id",
+        "query"
+      ],
+      "title": "SqlQueryParams",
+      "type": "object"
+    },
+    "type": "sql_query"
+  },
+  {
+    "category": "integration",
+    "description": "Run an LLM with connected MCP tools.",
+    "is_trigger": false,
+    "label": "AI Agent",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "description": "Saved LLM credential.",
+          "title": "Credential Id",
+          "type": "string"
+        },
+        "max_iterations": {
+          "default": 5,
+          "maximum": 15,
+          "minimum": 1,
+          "title": "Max Iterations",
+          "type": "integer"
+        },
+        "model": {
+          "default": "gpt-4o-mini",
+          "description": "Model name, e.g. gpt-4o-mini or claude-3-5-sonnet-latest.",
+          "title": "Model",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "Prompt sent to the model. Supports {{ expressions }}.",
+          "title": "Prompt",
+          "type": "string"
+        },
+        "server_ids": {
+          "description": "Optional saved MCP server IDs exposed as tools to the agent.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Server Ids",
+          "type": "array"
+        },
+        "system_prompt": {
+          "default": "You are a helpful workflow automation assistant.",
+          "title": "System Prompt",
+          "type": "string"
+        },
+        "temperature": {
+          "default": 0.2,
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        }
+      },
+      "required": [
+        "credential_id",
+        "prompt"
+      ],
+      "title": "AiAgentParams",
+      "type": "object"
+    },
+    "type": "ai_agent"
+  },
+  {
     "category": "action",
     "description": "Send a custom HTTP response back to the caller.",
     "is_trigger": false,
@@ -553,5 +693,43 @@
       "type": "object"
     },
     "type": "respond_to_webhook"
+  },
+  {
+    "category": "action",
+    "description": "Invoke another saved workflow.",
+    "is_trigger": false,
+    "label": "Execute Workflow",
+    "outputs": [
+      "main"
+    ],
+    "params_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "input_data": {
+          "additionalProperties": true,
+          "description": "Payload passed to the sub-workflow trigger. Supports {{ expressions }}.",
+          "title": "Input Data",
+          "type": "object"
+        },
+        "max_depth": {
+          "default": 5,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "workflow_id": {
+          "description": "ID of another workflow owned by you.",
+          "title": "Workflow Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow_id"
+      ],
+      "title": "ExecuteWorkflowParams",
+      "type": "object"
+    },
+    "type": "execute_workflow"
   }
 ]

@@ -7,6 +7,7 @@ import os
 import secrets
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
@@ -90,7 +91,16 @@ HTTP_CREDENTIAL_TYPES = ("http_bearer", "http_api_key", "http_basic", "http_head
 class CredentialRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
-    type: Literal["smtp", "mcp_auth", "http_bearer", "http_api_key", "http_basic", "http_header"] = "smtp"
+    type: Literal[
+        "smtp",
+        "mcp_auth",
+        "http_bearer",
+        "http_api_key",
+        "http_basic",
+        "http_header",
+        "postgres",
+        "llm",
+    ] = "smtp"
     data: dict[str, Any]
 
 
@@ -386,6 +396,25 @@ def get_node_types() -> list[dict[str, Any]]:
     return node_catalog()
 
 
+@api.get("/templates", tags=["workflows"])
+def list_templates() -> dict[str, list[dict[str, Any]]]:
+    examples_dir = Path(__file__).resolve().parents[2] / "contracts" / "examples"
+    items: list[dict[str, Any]] = []
+    if examples_dir.is_dir():
+        for path in sorted(examples_dir.glob("*.json")):
+            try:
+                definition = json.loads(path.read_text())
+                items.append({
+                    "id": path.stem,
+                    "name": definition.get("name", path.stem),
+                    "description": definition.get("description", ""),
+                    "definition": definition,
+                })
+            except Exception:
+                continue
+    return {"items": items}
+
+
 @api.get("/workflows", tags=["workflows"])
 def list_workflows(
     limit: int = Query(default=50, ge=1, le=100),
@@ -436,8 +465,11 @@ def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID
         for n in workflow.nodes
         if n.type == NodeType.HTTP_REQUEST and n.params.get("credential_id") not in {None, ""}
     ]
+    sql_nodes = [n for n in workflow.nodes if n.type == NodeType.SQL_QUERY]
+    ai_nodes = [n for n in workflow.nodes if n.type == NodeType.AI_AGENT]
     mcp_nodes = [n for n in workflow.nodes if n.type == NodeType.MCP_TOOL]
-    if not email_nodes and not http_nodes and not mcp_nodes:
+    subwf_nodes = [n for n in workflow.nodes if n.type == NodeType.EXECUTE_WORKFLOW]
+    if not email_nodes and not http_nodes and not sql_nodes and not ai_nodes and not mcp_nodes and not subwf_nodes:
         return
 
     smtp_cred_ids = {
@@ -454,11 +486,41 @@ def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID
         for parsed in [_parse_uuid(n.params.get("credential_id"))]
         if parsed is not None
     }
+    pg_cred_ids = {
+        parsed
+        for n in sql_nodes
+        if not _is_expression(n.params.get("credential_id"))
+        for parsed in [_parse_uuid(n.params.get("credential_id"))]
+        if parsed is not None
+    }
+    llm_cred_ids = {
+        parsed
+        for n in ai_nodes
+        if not _is_expression(n.params.get("credential_id"))
+        for parsed in [_parse_uuid(n.params.get("credential_id"))]
+        if parsed is not None
+    }
     server_ids = {
         parsed
         for n in mcp_nodes
         if not _is_expression(n.params.get("server_id"))
         for parsed in [_parse_uuid(n.params.get("server_id"))]
+        if parsed is not None
+    }
+    for n in ai_nodes:
+        raw_srv_ids = n.params.get("server_ids") or []
+        if isinstance(raw_srv_ids, list):
+            for raw_srv in raw_srv_ids:
+                if not _is_expression(raw_srv):
+                    parsed = _parse_uuid(raw_srv)
+                    if parsed is not None:
+                        server_ids.add(parsed)
+
+    subwf_ids = {
+        parsed
+        for n in subwf_nodes
+        if not _is_expression(n.params.get("workflow_id"))
+        for parsed in [_parse_uuid(n.params.get("workflow_id"))]
         if parsed is not None
     }
 
@@ -486,6 +548,30 @@ def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID
             ).all()
         )
 
+    owned_pg_ids: set[UUID] = set()
+    if pg_cred_ids:
+        owned_pg_ids = set(
+            db.scalars(
+                select(CredentialRecord.id).where(
+                    CredentialRecord.id.in_(pg_cred_ids),
+                    CredentialRecord.user_id == user_id,
+                    CredentialRecord.type == "postgres",
+                )
+            ).all()
+        )
+
+    owned_llm_ids: set[UUID] = set()
+    if llm_cred_ids:
+        owned_llm_ids = set(
+            db.scalars(
+                select(CredentialRecord.id).where(
+                    CredentialRecord.id.in_(llm_cred_ids),
+                    CredentialRecord.user_id == user_id,
+                    CredentialRecord.type == "llm",
+                )
+            ).all()
+        )
+
     owned_servers: dict[UUID, MCPServerRecord] = {}
     if server_ids:
         owned_servers = {
@@ -497,6 +583,17 @@ def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID
                 )
             ).all()
         }
+
+    owned_subwf_ids: set[UUID] = set()
+    if subwf_ids:
+        owned_subwf_ids = set(
+            db.scalars(
+                select(WorkflowRecord.id).where(
+                    WorkflowRecord.id.in_(subwf_ids),
+                    WorkflowRecord.user_id == user_id,
+                )
+            ).all()
+        )
 
     issues: list[ValidationIssue] = []
     for node in email_nodes:
@@ -523,6 +620,62 @@ def _validate_workflow_references(workflow: Workflow, db: Session, user_id: UUID
                 ValidationIssue(
                     "MISSING_CREDENTIAL",
                     f"'{node.name}' references an unavailable HTTP credential",
+                    node_id=node.id,
+                )
+            )
+
+    for node in sql_nodes:
+        cred_raw = node.params.get("credential_id")
+        if _is_expression(cred_raw):
+            continue
+        cred_uuid = _parse_uuid(cred_raw)
+        if cred_uuid is None or cred_uuid not in owned_pg_ids:
+            issues.append(
+                ValidationIssue(
+                    "MISSING_CREDENTIAL",
+                    f"'{node.name}' references an unavailable Postgres credential",
+                    node_id=node.id,
+                )
+            )
+
+    for node in ai_nodes:
+        cred_raw = node.params.get("credential_id")
+        if not _is_expression(cred_raw):
+            cred_uuid = _parse_uuid(cred_raw)
+            if cred_uuid is None or cred_uuid not in owned_llm_ids:
+                issues.append(
+                    ValidationIssue(
+                        "MISSING_CREDENTIAL",
+                        f"'{node.name}' references an unavailable LLM credential",
+                        node_id=node.id,
+                    )
+                )
+        raw_srv_ids = node.params.get("server_ids") or []
+        if isinstance(raw_srv_ids, list):
+            for raw_srv in raw_srv_ids:
+                if _is_expression(raw_srv):
+                    continue
+                srv_uuid = _parse_uuid(raw_srv)
+                if srv_uuid is None or srv_uuid not in owned_servers:
+                    issues.append(
+                        ValidationIssue(
+                            "MISSING_MCP_SERVER",
+                            f"'{node.name}' references an unavailable MCP server",
+                            node_id=node.id,
+                        )
+                    )
+                    break
+
+    for node in subwf_nodes:
+        wf_raw = node.params.get("workflow_id")
+        if _is_expression(wf_raw):
+            continue
+        wf_uuid = _parse_uuid(wf_raw)
+        if wf_uuid is None or wf_uuid not in owned_subwf_ids:
+            issues.append(
+                ValidationIssue(
+                    "MISSING_SUBWORKFLOW",
+                    f"'{node.name}' references an unavailable workflow",
                     node_id=node.id,
                 )
             )
@@ -1098,6 +1251,30 @@ def create_credential(payload: CredentialRequest, db: Session = Depends(get_db),
             for key, value in headers.items()
         ):
             raise HTTPException(status_code=422, detail="http_header credential requires a non-empty headers object")
+    elif payload.type == "postgres":
+        dsn = payload.data.get("dsn") or payload.data.get("connection_url")
+        has_dsn = isinstance(dsn, str) and bool(dsn.strip())
+        host = payload.data.get("host")
+        db_name = payload.data.get("database") or payload.data.get("dbname")
+        username = payload.data.get("user") or payload.data.get("username")
+        has_fields = all(isinstance(v, str) and bool(v.strip()) for v in (host, db_name, username))
+        if not has_dsn and not has_fields:
+            raise HTTPException(
+                status_code=422,
+                detail="postgres credential requires a dsn or host, database, and user",
+            )
+    elif payload.type == "llm":
+        api_key = payload.data.get("api_key")
+        provider = payload.data.get("provider", "openai")
+        base_url = payload.data.get("base_url")
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise HTTPException(status_code=422, detail="llm credential requires an api_key")
+        if provider not in {"openai", "anthropic", "openai_compatible"}:
+            raise HTTPException(status_code=422, detail="llm provider must be openai, anthropic, or openai_compatible")
+        if base_url is not None and base_url != "":
+            parsed = urlsplit(str(base_url))
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                raise HTTPException(status_code=422, detail="llm base_url must be a valid HTTP(S) URL")
     elif payload.type == "mcp_auth":
         token = payload.data.get("bearer_token")
         headers = payload.data.get("headers")

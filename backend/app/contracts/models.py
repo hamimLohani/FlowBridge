@@ -30,6 +30,10 @@ class NodeType(str, Enum):
     SEND_EMAIL = "send_email"
     MCP_TOOL = "mcp_tool"
     RESPOND_TO_WEBHOOK = "respond_to_webhook"
+    CODE = "code"
+    SQL_QUERY = "sql_query"
+    AI_AGENT = "ai_agent"
+    EXECUTE_WORKFLOW = "execute_workflow"
 
 
 class TriggerType(str, Enum):

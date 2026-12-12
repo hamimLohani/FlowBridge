@@ -28,6 +28,7 @@ class NodeContext:
     trigger: TriggerPayload
     node_outputs: Mapping[str, Mapping[str, Envelope]]   # node_id -> handle -> Envelope (finished nodes)
     credentials: CredentialStore
+    subworkflow_depth: int = 0
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger("flowbridge.node"))
 
 

@@ -12,10 +12,14 @@ import {
 } from "@xyflow/react";
 import {
   ArrowLeft,
+  Bot,
   Braces,
   Check,
   CircleHelp,
   Clock3,
+  Code2,
+  Database,
+  Download,
   GitBranch,
   GitFork,
   GitMerge,
@@ -32,6 +36,7 @@ import {
   Reply,
   Save,
   Trash2,
+  Workflow,
   X,
 } from "lucide-react";
 import { apiRequest, getErrorMessage } from "./api";
@@ -49,6 +54,10 @@ const nodeIcons = {
   merge: GitMerge,
   split_out: ListTree,
   wait: Hourglass,
+  code: Code2,
+  sql_query: Database,
+  ai_agent: Bot,
+  execute_workflow: Workflow,
   send_email: Mail,
   mcp_tool: PlugZap,
   respond_to_webhook: Reply,
@@ -250,8 +259,14 @@ function ParamField({ name, schema, value, nodeType, onChange, onValidityChange 
   return (
     <label className="field">
       <span>{label}</span>
-      {name === "body" || name === "subject" ? (
-        <textarea rows={name === "body" ? 5 : 2} value={value ?? ""} onChange={(event) => onChange(event.target.value)} />
+      {name === "body" || name === "subject" || name === "code" || name === "query" || name === "prompt" || name === "system_prompt" ? (
+        <textarea
+          className={name === "code" || name === "query" ? "code-input" : undefined}
+          spellCheck={name === "code" || name === "query" ? "false" : undefined}
+          rows={name === "code" || name === "query" ? 7 : name === "body" ? 5 : 3}
+          value={value ?? ""}
+          onChange={(event) => onChange(event.target.value)}
+        />
       ) : (
         <input
           type="text"
@@ -360,6 +375,8 @@ function NodeInspector({
   onManageCredentials,
   mcpServers,
   onManageMcpServers,
+  workflowsList,
+  currentWorkflowId,
   onCopyExpression,
   onTestStep,
   testingStep,
@@ -577,6 +594,54 @@ function NodeInspector({
               ))}
             </select>
             <button className="button secondary compact" type="button" onClick={() => onManageCredentials("http_bearer")}>Add HTTP credential</button>
+          </label> : name === "credential_id" && node.data.nodeType === "sql_query" ? <label className="field" key={name}>
+            <span>Postgres credential</span>
+            <select value={node.data.params[name] ?? ""} onChange={(event) => onUpdate({ params: { ...node.data.params, [name]: event.target.value } })}>
+              <option value="">Choose a credential</option>
+              {credentials.filter((credential) => credential.type === "postgres").map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}
+            </select>
+            <button className="button secondary compact" type="button" onClick={() => onManageCredentials("postgres")}>Add Postgres credential</button>
+          </label> : name === "credential_id" && node.data.nodeType === "ai_agent" ? <label className="field" key={name}>
+            <span>LLM credential</span>
+            <select value={node.data.params[name] ?? ""} onChange={(event) => onUpdate({ params: { ...node.data.params, [name]: event.target.value } })}>
+              <option value="">Choose a credential</option>
+              {credentials.filter((credential) => credential.type === "llm").map((credential) => <option key={credential.id} value={credential.id}>{credential.name}</option>)}
+            </select>
+            <button className="button secondary compact" type="button" onClick={() => onManageCredentials("llm")}>Add LLM credential</button>
+          </label> : node.data.nodeType === "ai_agent" && name === "server_ids" ? <div className="field" key={name}>
+            <span>MCP tool servers</span>
+            {mcpServers.length === 0 ? (
+              <p className="muted-copy">No MCP servers connected.</p>
+            ) : (
+              mcpServers.map((server) => {
+                const selected = Array.isArray(node.data.params.server_ids) && node.data.params.server_ids.includes(server.id);
+                return (
+                  <label className="toggle-field" key={server.id}>
+                    <span>{server.name} ({server.tools_cache?.length ?? 0} tools)</span>
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      onChange={(event) => {
+                        const prev = Array.isArray(node.data.params.server_ids) ? node.data.params.server_ids : [];
+                        const next = event.target.checked
+                          ? [...new Set([...prev, server.id])]
+                          : prev.filter((id) => id !== server.id);
+                        onUpdate({ params: { ...node.data.params, server_ids: next } });
+                      }}
+                    />
+                  </label>
+                );
+              })
+            )}
+            <button className="button secondary compact" type="button" onClick={onManageMcpServers}>Manage MCP servers</button>
+          </div> : node.data.nodeType === "execute_workflow" && name === "workflow_id" ? <label className="field" key={name}>
+            <span>Target workflow</span>
+            <select value={node.data.params[name] ?? ""} onChange={(event) => onUpdate({ params: { ...node.data.params, [name]: event.target.value } })}>
+              <option value="">Choose a workflow</option>
+              {workflowsList.filter((wf) => wf.id !== currentWorkflowId).map((wf) => (
+                <option key={wf.id} value={wf.id}>{wf.name}</option>
+              ))}
+            </select>
           </label> : name === "credential_id" ? <label className="field" key={name}>
             <span>SMTP credential</span>
             <select value={node.data.params[name] ?? ""} onChange={(event) => onUpdate({ params: { ...node.data.params, [name]: event.target.value } })}>
@@ -717,8 +782,14 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     value: "",
     location: "header",
     headersJson: "{\n  \"X-API-Key\": \"\"\n}",
+    dsn: "",
+    database: "",
+    provider: "openai",
+    api_key: "",
+    base_url: "",
   });
   const [credentialSaving, setCredentialSaving] = useState(false);
+  const [workflowsList, setWorkflowsList] = useState([]);
   const [mcpServers, setMcpServers] = useState([]);
   const [mcpDialog, setMcpDialog] = useState(false);
   const [mcpSaving, setMcpSaving] = useState(false);
@@ -742,16 +813,18 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     async function load() {
       setLoading(true);
       try {
-        const [nodeCatalog, saved, credentialResponse, mcpResponse] = await Promise.all([
+        const [nodeCatalog, saved, credentialResponse, mcpResponse, workflowsResponse] = await Promise.all([
           apiRequest("/node-types"),
           workflowId === "new" ? Promise.resolve(null) : apiRequest(`/workflows/${workflowId}`),
           apiRequest("/credentials"),
           apiRequest("/mcp-servers"),
+          apiRequest("/workflows?limit=100"),
         ]);
         if (!active) return;
         setCatalog(nodeCatalog);
         setCredentials(credentialResponse.items ?? []);
         setMcpServers(mcpResponse.items ?? []);
+        setWorkflowsList(workflowsResponse.items ?? []);
         if (saved) {
           setRecord(saved);
           setName(saved.name);
@@ -1137,6 +1210,22 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
         data = { key: credentialForm.key, value: credentialForm.value, location: credentialForm.location };
       } else if (credentialForm.type === "http_basic") {
         data = { username: credentialForm.username, password: credentialForm.password };
+      } else if (credentialForm.type === "postgres") {
+        data = credentialForm.dsn.trim()
+          ? { dsn: credentialForm.dsn.trim() }
+          : {
+              host: credentialForm.host,
+              port: Number(credentialForm.port || 5432),
+              database: credentialForm.database,
+              user: credentialForm.username,
+              password: credentialForm.password,
+            };
+      } else if (credentialForm.type === "llm") {
+        data = {
+          provider: credentialForm.provider,
+          api_key: credentialForm.api_key,
+          ...(credentialForm.base_url.trim() ? { base_url: credentialForm.base_url.trim() } : {}),
+        };
       } else {
         data = { headers: JSON.parse(credentialForm.headersJson) };
       }
@@ -1163,6 +1252,11 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
         value: "",
         location: "header",
         headersJson: "{\n  \"X-API-Key\": \"\"\n}",
+        dsn: "",
+        database: "",
+        provider: "openai",
+        api_key: "",
+        base_url: "",
       });
       setNotice({ kind: "success", text: "Credential saved securely" });
     } catch (error) {
@@ -1250,6 +1344,18 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
     }
   }
 
+  function exportWorkflowJson() {
+    const definition = toDefinition(name, description, nodes, edges);
+    const blob = new Blob([JSON.stringify(definition, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${(definition.name || "workflow").toLowerCase().replaceAll(/[^a-z0-9_-]+/g, "-")}.flowbridge.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setNotice({ kind: "success", text: "Exported workflow JSON" });
+  }
+
   if (loading) {
     return <div className="center-state"><LoaderCircle className="spin" size={22} /> Loading workflow…</div>;
   }
@@ -1277,6 +1383,7 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
           {record?.id && (
             <button className="button secondary save-button" onClick={openHistory}><Clock3 size={16} /><span>History</span></button>
           )}
+          <button className="button secondary save-button" onClick={exportWorkflowJson}><Download size={16} /><span>Export</span></button>
           <button className="button secondary save-button" onClick={() => setMcpDialog(true)}><PlugZap size={16} /><span>MCP servers</span></button>
           <button className="button secondary save-button" onClick={saveWorkflow} disabled={saving || invalidFields.length > 0}>
             {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}
@@ -1402,6 +1509,8 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
             onManageCredentials={openCredentialDialog}
             mcpServers={mcpServers}
             onManageMcpServers={() => setMcpDialog(true)}
+            workflowsList={workflowsList}
+            currentWorkflowId={record?.id ?? null}
             onCopyExpression={async (expr) => {
               await navigator.clipboard.writeText(expr);
               setNotice({ kind: "success", text: `Copied ${expr}` });
@@ -1455,6 +1564,8 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
               <option value="http_api_key">HTTP API Key</option>
               <option value="http_basic">HTTP Basic Auth</option>
               <option value="http_header">HTTP Custom Headers</option>
+              <option value="postgres">PostgreSQL Database</option>
+              <option value="llm">LLM Provider (OpenAI / Anthropic)</option>
             </select>
           </label>
           <label className="field"><span>Credential name</span><input required type="text" value={credentialForm.name} onChange={(event) => setCredentialForm((form) => ({ ...form, name: event.target.value }))} /></label>
@@ -1477,6 +1588,21 @@ export default function WorkflowEditor({ workflowId, onBack, onOpenRun, onWorkfl
           {credentialForm.type === "http_header" && (
             <label className="field"><span>Headers (JSON object)</span><textarea className="code-input" rows={4} spellCheck="false" value={credentialForm.headersJson} onChange={(event) => setCredentialForm((form) => ({ ...form, headersJson: event.target.value }))} /></label>
           )}
+          {credentialForm.type === "postgres" && <>
+            <label className="field"><span>Connection DSN (optional if host/db set)</span><input type="password" placeholder="postgresql://user:pass@host:5432/db" value={credentialForm.dsn} onChange={(event) => setCredentialForm((form) => ({ ...form, dsn: event.target.value }))} /></label>
+            {!credentialForm.dsn.trim() && <>
+              <label className="field"><span>Host</span><input required type="text" value={credentialForm.host} onChange={(event) => setCredentialForm((form) => ({ ...form, host: event.target.value }))} /></label>
+              <label className="field"><span>Port</span><input type="number" value={credentialForm.port} onChange={(event) => setCredentialForm((form) => ({ ...form, port: event.target.value }))} /></label>
+              <label className="field"><span>Database</span><input required type="text" value={credentialForm.database} onChange={(event) => setCredentialForm((form) => ({ ...form, database: event.target.value }))} /></label>
+              <label className="field"><span>Username</span><input required type="text" value={credentialForm.username} onChange={(event) => setCredentialForm((form) => ({ ...form, username: event.target.value }))} /></label>
+              <label className="field"><span>Password</span><input type="password" value={credentialForm.password} onChange={(event) => setCredentialForm((form) => ({ ...form, password: event.target.value }))} /></label>
+            </>}
+          </>}
+          {credentialForm.type === "llm" && <>
+            <label className="field"><span>Provider</span><select value={credentialForm.provider} onChange={(event) => setCredentialForm((form) => ({ ...form, provider: event.target.value }))}><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="openai_compatible">OpenAI-compatible</option></select></label>
+            <label className="field"><span>API Key</span><input required type="password" value={credentialForm.api_key} onChange={(event) => setCredentialForm((form) => ({ ...form, api_key: event.target.value }))} /></label>
+            <label className="field"><span>Base URL (optional)</span><input type="text" placeholder="https://api.openai.com/v1" value={credentialForm.base_url} onChange={(event) => setCredentialForm((form) => ({ ...form, base_url: event.target.value }))} /></label>
+          </>}
           <p className="muted-copy">Secrets are encrypted before they are stored and are never shown again.</p>
           <div className="dialog-actions"><button className="button secondary" type="button" onClick={() => setCredentialDialog(false)}>Cancel</button><button className="button primary" type="submit" disabled={credentialSaving}>{credentialSaving ? "Saving…" : "Save credential"}</button></div>
         </form>

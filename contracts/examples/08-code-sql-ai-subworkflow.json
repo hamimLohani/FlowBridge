@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "name": "Code, Postgres, AI Agent, and Sub-Workflow",
+  "description": "Transforms input in sandboxed Python, queries Postgres, delegates to an AI Agent with MCP tools, and triggers a sub-workflow.",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "manual_trigger",
+      "name": "Start",
+      "params": {"sample_data": {"customer_id": 42, "question": "Summarize recent orders"}},
+      "position": {"x": 0, "y": 140}
+    },
+    {
+      "id": "py",
+      "type": "code",
+      "name": "Normalize input",
+      "params": {
+        "mode": "run_once_for_all_items",
+        "code": "return [{'cid': int(x['customer_id']), 'q': x['question'].strip()} for x in items]"
+      },
+      "position": {"x": 240, "y": 140}
+    },
+    {
+      "id": "sql",
+      "type": "sql_query",
+      "name": "Fetch customer",
+      "params": {
+        "credential_id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+        "query": "SELECT id, email FROM customers WHERE id = %(cid)s",
+        "parameters": {"cid": "{{ item.cid }}"}
+      },
+      "position": {"x": 480, "y": 140}
+    },
+    {
+      "id": "agent",
+      "type": "ai_agent",
+      "name": "Triage Agent",
+      "params": {
+        "credential_id": "REPLACE_WITH_LLM_CREDENTIAL_ID",
+        "model": "gpt-4o-mini",
+        "prompt": "Customer: {{ item.email }}.",
+        "server_ids": []
+      },
+      "position": {"x": 740, "y": 140}
+    },
+    {
+      "id": "sub",
+      "type": "execute_workflow",
+      "name": "Notify workflow",
+      "params": {
+        "workflow_id": "REPLACE_WITH_WORKFLOW_ID",
+        "input_data": {"summary": "{{ item.output }}"}
+      },
+      "position": {"x": 1000, "y": 140}
+    }
+  ],
+  "edges": [
+    {"id": "e1", "source": "start", "target": "py"},
+    {"id": "e2", "source": "py", "target": "sql"},
+    {"id": "e3", "source": "sql", "target": "agent"},
+    {"id": "e4", "source": "agent", "target": "sub"}
+  ]
+}

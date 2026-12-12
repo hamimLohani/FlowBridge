@@ -57,6 +57,46 @@ class RespondToWebhookParams(_Params):
     )
 
 
+class CodeParams(_Params):
+    mode: Literal["run_once_for_all_items", "run_once_for_each_item"] = "run_once_for_all_items"
+    code: str = Field(
+        default="return items",
+        description="Sandboxed Python function body with access to items, item, and trigger.",
+    )
+
+
+class SqlQueryParams(_Params):
+    credential_id: str = Field(description="Saved Postgres credential.")
+    query: str = Field(description="SQL statement using %(name)s parameter placeholders.")
+    parameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Named parameter values bound safely to %(name)s.",
+    )
+    max_rows: int = Field(default=500, ge=1, le=5000)
+
+
+class AiAgentParams(_Params):
+    credential_id: str = Field(description="Saved LLM credential.")
+    model: str = Field(default="gpt-4o-mini", description="Model name, e.g. gpt-4o-mini or claude-3-5-sonnet-latest.")
+    system_prompt: str = Field(default="You are a helpful workflow automation assistant.")
+    prompt: str = Field(description="Prompt sent to the model. Supports {{ expressions }}.")
+    server_ids: list[str] = Field(
+        default_factory=list,
+        description="Optional saved MCP server IDs exposed as tools to the agent.",
+    )
+    max_iterations: int = Field(default=5, ge=1, le=15)
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+
+
+class ExecuteWorkflowParams(_Params):
+    workflow_id: str = Field(description="ID of another workflow owned by you.")
+    input_data: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Payload passed to the sub-workflow trigger. Supports {{ expressions }}.",
+    )
+    max_depth: int = Field(default=5, ge=1, le=10)
+
+
 class HttpRequestParams(_Params):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
     url: str = Field(description="Full URL. Supports {{ expressions }}.")
